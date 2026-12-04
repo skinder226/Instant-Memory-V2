@@ -42,6 +42,7 @@ import threading
 import time
 from datetime import timedelta
 from typing import Callable
+from uuid import uuid4
 
 from pymongo import ASCENDING, ReturnDocument
 
@@ -191,6 +192,7 @@ class OutboxWorker:
         status = f"{target}.status"
         next_at = f"{target}.next_attempt_at"
         locked = f"{target}.locked_until"
+        claim_token = f"{target}.claim_token"
 
         return self.engine.outbox.find_one_and_update(
             {
@@ -208,6 +210,7 @@ class OutboxWorker:
                 "$set": {
                     status: "processing",
                     locked: now + timedelta(seconds=self.lease_seconds),
+                    claim_token: str(uuid4()),
                 },
                 "$inc": {f"{target}.attempts": 1},
             },
@@ -215,11 +218,21 @@ class OutboxWorker:
             return_document=ReturnDocument.AFTER,
         )
 
-    def _finish(self, target: str, row: dict, fields: dict, outcome: str):
+    def _finish(self, target: str, row: dict, fields: dict, outcome: str) -> bool:
+        claim_token = (row.get(target) or {}).get("claim_token")
+        if not isinstance(claim_token, str) or not claim_token:
+            return False
         result = self.engine.outbox.update_one(
-            # Version guard: never overwrite a newer queued change.
-            {"_id": row["_id"], "version": row["version"]},
-            {"$set": {f"{target}.{k}": v for k, v in fields.items()}},
+            # Version and claim guards fence stale workers from newer work.
+            {
+                "_id": row["_id"],
+                "version": row["version"],
+                f"{target}.claim_token": claim_token,
+            },
+            {"$set": {
+                **{f"{target}.{k}": v for k, v in fields.items()},
+                f"{target}.claim_token": None,
+            }},
         )
 
         if result.matched_count == 0:
@@ -228,9 +241,11 @@ class OutboxWorker:
                 "while processing",
                 target, outcome, row["memory_id"],
             )
+            return False
+        return True
 
-    def _complete(self, target: str, row: dict):
-        self._finish(
+    def _complete(self, target: str, row: dict) -> bool:
+        finished = self._finish(
             target,
             row,
             {
@@ -242,10 +257,13 @@ class OutboxWorker:
             },
             "completed",
         )
+        if not finished:
+            return False
         self._set_memory_sync_status(target, row, "completed", None)
         operation_id = row.get("operation_id")
         if operation_id:
             self.engine._complete_if_synchronized(operation_id)
+        return True
 
     def _backoff(self, attempts: int) -> float:
         delay = min(self.backoff_cap, self.backoff_base * (2 ** (attempts - 1)))
@@ -288,7 +306,8 @@ class OutboxWorker:
                 "next_attempt_at": utc_now() + timedelta(seconds=delay),
             }
 
-        self._finish(target, row, fields, "failure")
+        if not self._finish(target, row, fields, "failure"):
+            return
         memory_status = "failed" if attempts >= self.max_attempts else "pending"
         self._set_memory_sync_status(target, row, memory_status, error)
 
@@ -332,8 +351,15 @@ class OutboxWorker:
         error: str | None,
     ) -> None:
         """Mirror the outbox result on the authoritative MongoDB memory."""
+        memory_filter = {
+            "user_id": row["user_id"],
+            "memory_id": row["memory_id"],
+        }
+        memory_revision = row.get("memory_revision")
+        if isinstance(memory_revision, int):
+            memory_filter["revision"] = memory_revision
         self.engine.memories.update_one(
-            {"user_id": row["user_id"], "memory_id": row["memory_id"]},
+            memory_filter,
             {
                 "$set": {
                     f"sync_status.{target}.status": status,
@@ -630,6 +656,8 @@ class OutboxWorker:
                 "user_id": row["user_id"],
                 "memory_id": row["memory_id"],
             })
+            if memory is not None:
+                row["memory_revision"] = memory.get("revision")
 
             if target == "pinecone":
                 self._sync_pinecone(row, memory)
@@ -640,13 +668,12 @@ class OutboxWorker:
             self._fail(target, row, exc)
 
         else:
-            self._complete(target, row)
-
-            logger.info(
-                "%s synced memory_id=%s op=%s ms=%d",
-                target, row["memory_id"], row["operation"],
-                (time.monotonic() - started) * 1000,
-            )
+            if self._complete(target, row):
+                logger.info(
+                    "%s synced memory_id=%s op=%s ms=%d",
+                    target, row["memory_id"], row["operation"],
+                    (time.monotonic() - started) * 1000,
+                )
 
         return True
 

@@ -128,6 +128,35 @@ def test_extraction_rejects_non_array_json(monkeypatch):
         extract_memories("I like Python.")
 
 
+def test_extraction_preserves_invalid_items_for_independent_validation(monkeypatch):
+    payload = [None, {"content": "The user lives in Portland."}]
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps(payload))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    assert extract_memories("I live in Portland.") == payload
+
+
+def test_package_console_entry_point_starts_terminal(monkeypatch):
+    import instant_memory
+
+    started = []
+    monkeypatch.setattr(
+        "instant_memory.save_mem.run_terminal",
+        lambda: started.append(True),
+    )
+
+    instant_memory.main()
+    main_module = importlib.import_module("instant_memory.main")
+    main_module.main()
+
+    assert started == [True, True]
+
+
 def test_save_memory_uses_only_caller_supplied_source_reliability(monkeypatch):
     extracted_document = {
         **extracted("The user works at Contoso.", category="Employment"),
@@ -215,10 +244,174 @@ def test_in_message_dedup_keeps_different_facts():
     assert len(deduplicate_extracted_memories(docs)) == 2
 
 
-def test_in_message_dedup_skips_empty_and_non_dictionary_items():
+def test_in_message_dedup_preserves_invalid_items_for_batch_reporting():
     docs = [None, {}, extracted("   ")]
 
-    assert deduplicate_extracted_memories(docs) == []
+    assert deduplicate_extracted_memories(docs) == docs
+
+
+def test_in_message_dedup_preserves_distinct_periods_and_relationship_objects():
+    first_period = extracted(
+        "The user worked at Contoso.",
+        category="Employment",
+    )
+    first_period["timespan"] = {"start": "2019", "end": "2021"}
+    second_period = {
+        **first_period,
+        "timespan": {"start": "2022", "end": "2025"},
+    }
+    microsoft = extracted(
+        "The user works at Microsoft.",
+        category="Employment",
+    )
+    microsoft["relationships"] = [{
+        "subject": "User",
+        "predicate": "WORKS_AT",
+        "object": "Microsoft",
+    }]
+    google = {
+        **microsoft,
+        "content": "The user works at Google.",
+        "summary": "The user works at Google.",
+        "relationships": [{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Google",
+        }],
+    }
+
+    assert deduplicate_extracted_memories(
+        [first_period, second_period, microsoft, google]
+    ) == [first_period, second_period, microsoft, google]
+
+
+def test_in_message_fuzzy_dedup_preserves_negation_and_numeric_changes():
+    affirmative = extracted("The user is allergic to peanuts.")
+    negative = extracted("The user is not allergic to peanuts.")
+    age_29 = extracted("The user is 29 years old.", category="Personal")
+    age_30 = extracted("The user is 30 years old.", category="Personal")
+
+    assert deduplicate_extracted_memories(
+        [affirmative, negative, age_29, age_30]
+    ) == [affirmative, negative, age_29, age_30]
+
+
+def test_extracted_batch_saves_valid_items_and_returns_invalid_items(monkeypatch):
+    from instant_memory.save_mem import _save_extracted_memories
+
+    valid = memory("unused", "The user lives in Portland.").model_dump(
+        mode="python"
+    )
+    for generated_field in ("memory_id", "user_id", "validity", "source"):
+        valid.pop(generated_field, None)
+    extracted_batch = [None, {"content": ""}, valid]
+    saved = []
+
+    monkeypatch.setattr(
+        "instant_memory.save_mem._start_background_sync",
+        lambda: None,
+    )
+
+    def save_to_engine(document):
+        saved.append(document)
+        return {
+            "status": "processed",
+            "result": {"memory_id": document["memory_id"], "action": "new"},
+        }
+
+    monkeypatch.setattr(
+        "instant_memory.save_mem.save_memory_to_engine",
+        save_to_engine,
+    )
+
+    outcomes = _save_extracted_memories(
+        "test-user",
+        "I live in Portland.",
+        extracted_batch,
+        "user",
+        quiet=True,
+    )
+
+    assert [outcome["status"] for outcome in outcomes] == [
+        "failed",
+        "failed",
+        "processed",
+    ]
+    assert outcomes[0]["memory"] is None
+    assert "content must not be empty" in outcomes[1]["error"]
+    assert len(saved) == 1
+    assert saved[0]["source"]["speaker"] == "user"
+
+
+def test_extracted_batch_continues_and_preserves_retry_id_after_save_failure(
+    monkeypatch,
+):
+    from instant_memory.save_mem import _save_extracted_memories
+
+    def extracted_memory(memory_id, content):
+        data = memory(memory_id, content).model_dump(mode="python")
+        for generated_field in ("memory_id", "user_id", "validity", "source"):
+            data.pop(generated_field, None)
+        return data
+
+    batch = [
+        extracted_memory("unused-1", "The user likes hiking."),
+        extracted_memory("unused-2", "The user likes cycling."),
+    ]
+    attempted = []
+
+    monkeypatch.setattr(
+        "instant_memory.save_mem._start_background_sync",
+        lambda: None,
+    )
+
+    def save_to_engine(document):
+        attempted.append(document)
+        if len(attempted) == 1:
+            raise RuntimeError("temporary storage failure")
+        return {
+            "status": "processed",
+            "result": {"memory_id": document["memory_id"], "action": "new"},
+        }
+
+    monkeypatch.setattr(
+        "instant_memory.save_mem.save_memory_to_engine",
+        save_to_engine,
+    )
+
+    outcomes = _save_extracted_memories(
+        "test-user",
+        "I like hiking and cycling.",
+        batch,
+        "user",
+        quiet=True,
+    )
+
+    assert [outcome["status"] for outcome in outcomes] == [
+        "failed",
+        "processed",
+    ]
+    assert outcomes[0]["memory"]["memory_id"] == attempted[0]["memory_id"]
+    assert outcomes[0]["memory"]["user_id"] == "test-user"
+    assert attempted[1]["content"] == "The user likes cycling."
+
+
+def test_factory_defaults_missing_source_before_speaker_assignment():
+    from instant_memory.factories.memory_factory import MemoryFactory
+
+    source_less = memory(
+        "unused",
+        "The user lives in Portland.",
+    ).model_dump(mode="python")
+    source_less.pop("source")
+
+    document = MemoryFactory.to_documents(
+        [source_less],
+        "factory-user",
+        "assistant",
+    )[0]
+
+    assert document["source"]["speaker"] == "assistant"
 
 
 def test_review_correction_must_match_the_disputed_relationship():
@@ -567,6 +760,88 @@ def test_relevant_other_answer_is_saved_and_closes_the_review(monkeypatch):
     assert saves[0][1]["quiet"] is True
     assert resolutions[0][1]["action"] == "neither_correct"
     assert resolutions[0][1]["corrected_memory_id"] == "corrected-id"
+
+
+def test_failed_other_correction_does_not_close_review(monkeypatch, capsys):
+    review = {
+        "review_id": "review-id",
+        "target_memory_id": "earlier-id",
+        "memory": {
+            "content": "The user works at Google.",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Google",
+            }],
+        },
+        "existing_memory": {
+            "content": "The user works at Microsoft.",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Microsoft",
+            }],
+        },
+    }
+    correction = extracted(
+        "The user works at Amazon.",
+        category="Employment",
+    )
+    correction["relationships"] = [{
+        "subject": "User",
+        "predicate": "WORKS_AT",
+        "object": "Amazon",
+    }]
+    pending = iter((review, None))
+    answers = iter(("3", "I work at Amazon."))
+    resolutions = []
+
+    monkeypatch.setattr(
+        save_mem_module,
+        "next_due_review",
+        lambda _user_id: next(pending),
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "mark_review_prompted",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_timed_input",
+        lambda _prompt: next(answers),
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "extract_memories",
+        lambda _text: [correction],
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_save_extracted_memories",
+        lambda *_args, **_kwargs: [{
+            "status": "failed",
+            "error": "database unavailable",
+        }],
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "list_reviews",
+        lambda *_args, **_kwargs: [review],
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "resolve_review",
+        lambda *args, **kwargs: resolutions.append((args, kwargs)),
+    )
+
+    _prompt_due_reviews("terminal-user")
+
+    output = capsys.readouterr().out
+    assert resolutions == []
+    assert "review remains pending" in output
+    assert "Saved." not in output
+    assert "database unavailable" not in output
 
 
 def test_exact_existing_memory_is_noop():

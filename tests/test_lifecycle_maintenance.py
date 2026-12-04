@@ -14,6 +14,7 @@ from instant_memory.deduplication_engine import (
     _parse_temporal_bound,
     _period,
     _record,
+    _fingerprint,
     _explicit_timespan,
     utc_now,
 )
@@ -621,6 +622,117 @@ def test_vector_similarity_is_preserved_and_used_for_paraphrases():
     assert candidates[0].score == 0.91
     assert evaluation.records[0].semantic == 0.91
     assert decision.operation == Operation.UPDATE.value
+
+
+def test_candidate_sources_are_queried_independently_at_their_limit():
+    incoming = _memory(
+        "incoming",
+        "The user works at Contoso.",
+        metadata={"fact_key": "employment:contoso"},
+        relationships=[{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Contoso",
+        }],
+    )
+    existing = _memory(
+        "existing",
+        "The user works at Contoso.",
+        metadata={"fact_key": "employment:contoso"},
+        relationships=[{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Contoso",
+        }],
+    ).model_dump(mode="python")
+    existing["fingerprint"] = _fingerprint(incoming).value
+
+    class _TrackingCollection(_Collection):
+        def __init__(self, rows):
+            super().__init__(rows)
+            self.find_queries = []
+
+        def find(self, query=None, limit=0):
+            self.find_queries.append(query)
+            return super().find(query, limit)
+
+    class _VectorIndex:
+        called = False
+
+        def query(self, **_kwargs):
+            self.called = True
+            return {"matches": []}
+
+    class _GraphSession:
+        def __init__(self, calls):
+            self.calls = calls
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def run(self, _query, **kwargs):
+            self.calls.append(kwargs)
+            return []
+
+    class _GraphDriver:
+        def __init__(self):
+            self.calls = []
+
+        def session(self):
+            return _GraphSession(self.calls)
+
+    engine = _engine([existing])
+    engine.memories = _TrackingCollection([existing])
+    engine.candidate_limit = 1
+    engine.vector_min_score = 0.0
+    engine.embedding_function = lambda _text: [0.1]
+    engine.pinecone = _VectorIndex()
+    engine.neo4j = _GraphDriver()
+
+    engine._find_candidates(incoming)
+
+    assert len(engine.memories.find_queries) == 4
+    assert engine.pinecone.called
+    assert engine.neo4j.calls[0]["user_id"] == incoming.user_id
+    assert engine.neo4j.calls[0]["limit"] == 1
+
+
+def test_graph_candidate_is_hydrated_from_user_scoped_mongo_record():
+    incoming = _memory("incoming", "The user lives in Seattle.")
+    existing = _memory(
+        "existing",
+        "The user lives in Seattle.",
+    ).model_dump(mode="python")
+
+    class _GraphSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def run(self, _query, **kwargs):
+            assert kwargs["user_id"] == incoming.user_id
+            return [{"memory_id": "existing", "relationship_matches": 0}]
+
+    class _GraphDriver:
+        def session(self):
+            return _GraphSession()
+
+    engine = _engine([existing])
+    engine.candidate_limit = 8
+    engine.pinecone = None
+    engine.embedding_function = None
+    engine.neo4j = _GraphDriver()
+
+    candidates, errors = engine._find_candidates(incoming)
+
+    assert errors == []
+    assert candidates[0].memory.memory_id == "existing"
+    assert candidates[0].source == "graph"
 
 
 def test_detailed_same_category_fact_updates_existing_core_fact():
@@ -1235,6 +1347,52 @@ def test_pending_fact_match_requires_same_text_and_temporal_range():
     )
 
 
+def test_explicit_correction_queries_only_reviews_for_superseded_memory():
+    engine = _engine()
+    engine.reviews = _Collection([
+        {
+            "review_id": "matching-review",
+            "user_id": "lifecycle-user",
+            "status": "pending",
+            "target_memory_id": "superseded-memory",
+        },
+        {
+            "review_id": "unrelated-review",
+            "user_id": "lifecycle-user",
+            "status": "pending",
+            "target_memory_id": "other-memory",
+        },
+    ])
+    find_queries = []
+    original_find = engine.reviews.find
+
+    def tracking_find(query=None, limit=0):
+        find_queries.append(query)
+        return original_find(query, limit)
+
+    engine.reviews.find = tracking_find
+    resolved = []
+    engine.resolve_review = lambda user_id, review_id, **kwargs: resolved.append(
+        (user_id, review_id, kwargs)
+    )
+
+    engine._resolve_pending_after_correction(
+        "lifecycle-user",
+        "superseded-memory",
+    )
+
+    assert find_queries == [{
+        "user_id": "lifecycle-user",
+        "status": "pending",
+        "target_memory_id": "superseded-memory",
+    }]
+    assert [item[1] for item in resolved] == ["matching-review"]
+    assert resolved[0][2] == {
+        "action": "reject_incoming",
+        "resolved_by": "automatic_correction",
+    }
+
+
 def test_memory_listing_keeps_superseded_history_and_hides_legacy_archives():
     now = datetime.now(timezone.utc)
     superseded = {
@@ -1317,6 +1475,113 @@ def test_unresolved_conflict_is_saved_and_queued_for_user_review():
     assert engine.journals.find_one({
         "operation_id": outcome["operation_id"],
     })["state"] == "COMPLETED"
+
+
+def test_process_does_not_repeat_an_incomplete_operation():
+    operation = {
+        "_id": "existing-operation",
+        "user_id": "lifecycle-user",
+        "idempotency_key": "incoming",
+        "state": "ANALYZING",
+    }
+    engine = _engine(operations=[operation])
+    engine._resolve_pending_from_exact_fact = lambda _memory: pytest.fail(
+        "replayed operation must not perform side effects"
+    )
+
+    outcome = engine.process(_memory("incoming", "The user lives in Seattle."))
+
+    assert outcome == {
+        "status": "already_processing",
+        "state": "ANALYZING",
+        "operation_id": "existing-operation",
+    }
+    assert len(engine.operations.rows) == 1
+
+
+def test_process_duplicate_key_race_returns_winning_operation():
+    from pymongo.errors import DuplicateKeyError
+
+    winning_operation = {
+        "_id": "winning-operation",
+        "user_id": "lifecycle-user",
+        "idempotency_key": "incoming",
+        "state": "ANALYZING",
+    }
+
+    class _RacingOperations(_Collection):
+        def __init__(self):
+            super().__init__()
+            self.insert_attempts = 0
+
+        def insert_one(self, _document):
+            self.insert_attempts += 1
+            self.rows.append(deepcopy(winning_operation))
+            raise DuplicateKeyError("concurrent idempotency key")
+
+    engine = _engine()
+    engine.operations = _RacingOperations()
+    engine._resolve_pending_from_exact_fact = lambda _memory: pytest.fail(
+        "losing operation must not perform side effects"
+    )
+
+    outcome = engine.process(_memory("incoming", "The user lives in Seattle."))
+
+    assert outcome["status"] == "already_processing"
+    assert outcome["operation_id"] == "winning-operation"
+    assert engine.operations.insert_attempts == 1
+    assert len(engine.operations.rows) == 1
+
+
+def test_jev_validation_warning_hides_internal_ids_and_model_details(caplog):
+    existing = _memory(
+        "private-existing-id",
+        "The user works at OldCo.",
+        relationships=[{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "OldCo",
+        }],
+    ).model_dump(mode="python")
+    incoming = _memory(
+        "private-incoming-id",
+        "The user works at NewCo.",
+        relationships=[{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "NewCo",
+        }],
+    )
+    engine = _engine([existing])
+    candidate = MemoryCandidate(_record(existing), "relationship")
+    decision = engine._decide(
+        incoming,
+        engine._evaluate(incoming, [candidate]),
+    )
+
+    class InvalidJev:
+        def decide(self, _payload):
+            return {
+                "action": Operation.SUPERSEDE.value,
+                "target_memory_id": "unrelated-private-id",
+                "confidence": 0.95,
+            }
+
+    engine.jev = InvalidJev()
+    engine._jev_disabled = False
+
+    with caplog.at_level("WARNING", logger="instant_memory.deduplication"):
+        result = engine._jev_existing_pair_decision(
+            incoming,
+            existing,
+            decision,
+        )
+
+    assert result is None
+    assert "user review" in caplog.text
+    assert "private-incoming-id" not in caplog.text
+    assert "unrelated-private-id" not in caplog.text
+    assert "outside the candidate set" not in caplog.text
 
 
 def test_low_confidence_jev_response_is_queued_for_user_review():

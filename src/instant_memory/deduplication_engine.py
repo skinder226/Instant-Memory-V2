@@ -23,6 +23,7 @@ from difflib import SequenceMatcher
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 import requests
+from pymongo.errors import DuplicateKeyError
 from instant_memory.schema import MemorySchema
 
 logger = logging.getLogger("instant_memory.deduplication")
@@ -1114,6 +1115,10 @@ class DeduplicationEngine:
             ),
             (
                 self.reviews,
+                [("user_id", 1), ("status", 1), ("target_memory_id", 1)],
+            ),
+            (
+                self.reviews,
                 [("review_id", 1)],
             ),
             (
@@ -1125,6 +1130,56 @@ class DeduplicationEngine:
                 [("event_id", 1)],
             ),
         ):
+            if collection is self.operations:
+                operation_index_keys = tuple(keys)
+                partial_filter = {"idempotency_key": {"$type": "string"}}
+                existing_indexes = collection.index_information()
+                for name, details in existing_indexes.items():
+                    if tuple(details.get("key", {}).items()) != operation_index_keys:
+                        continue
+                    if (
+                        details.get("unique") is True
+                        and details.get("partialFilterExpression") == partial_filter
+                    ):
+                        break
+                    duplicate = next(iter(collection.aggregate([
+                        {
+                            "$match": {
+                                "idempotency_key": {"$type": "string"},
+                            }
+                        },
+                        {
+                            "$group": {
+                                "_id": {
+                                    "user_id": "$user_id",
+                                    "idempotency_key": "$idempotency_key",
+                                },
+                                "count": {"$sum": 1},
+                            }
+                        },
+                        {"$match": {"count": {"$gt": 1}}},
+                        {"$limit": 1},
+                    ])), None)
+                    if duplicate is not None:
+                        raise RuntimeError(
+                            "Duplicate operation idempotency keys prevent "
+                            "creation of the required unique index. Resolve "
+                            "duplicate operation records before restarting."
+                        )
+                    collection.drop_index(name)
+                try:
+                    collection.create_index(
+                        keys,
+                        unique=True,
+                        partialFilterExpression=partial_filter,
+                    )
+                except DuplicateKeyError as exc:
+                    raise RuntimeError(
+                        "Duplicate operation idempotency keys prevent creation "
+                        "of the required unique index. Resolve duplicate "
+                        "operation records before restarting."
+                    ) from exc
+                continue
             try:
                 unique = (
                     collection is self.memories
@@ -1234,7 +1289,17 @@ class DeduplicationEngine:
 
     def _find_candidates(self, memory: MemorySchema) -> tuple[list[MemoryCandidate], list[str]]:
         errors: list[str] = []
-        found: dict[str, MemoryCandidate] = {}
+        candidates_by_source: dict[str, dict[str, MemoryCandidate]] = {}
+
+        def add_candidate(source: str, candidate: MemoryCandidate) -> None:
+            source_candidates = candidates_by_source.setdefault(source, {})
+            if (
+                candidate.memory.memory_id in source_candidates
+                or len(source_candidates) >= self.candidate_limit
+            ):
+                return
+            source_candidates[candidate.memory.memory_id] = candidate
+
         query = {"user_id": memory.user_id, "status": {"$ne": "archived"}}
         try:
             exact = self.memories.find(
@@ -1246,7 +1311,10 @@ class DeduplicationEngine:
             ).limit(self.candidate_limit)
             for document in exact:
                 candidate = _record(document)
-                found[candidate.memory_id] = MemoryCandidate(candidate, "fingerprint", 1.0)
+                add_candidate(
+                    "fingerprint",
+                    MemoryCandidate(candidate, "fingerprint", 1.0),
+                )
         except Exception as exc:
             errors.append(f"fingerprint:{exc!r}")
 
@@ -1261,7 +1329,7 @@ class DeduplicationEngine:
                 {f"metadata.{key}": {"$in": metadata_terms}}
                 for key in ("aliases", "tags", "topics", "deduplication_keys")
             )
-        if metadata_clauses and len(found) < self.candidate_limit:
+        if metadata_clauses:
             try:
                 for document in self.memories.find({
                     "user_id": memory.user_id,
@@ -1269,14 +1337,14 @@ class DeduplicationEngine:
                     "$or": metadata_clauses,
                 }).limit(self.candidate_limit):
                     candidate = _record(document)
-                    found.setdefault(
-                        candidate.memory_id,
+                    add_candidate(
+                        "metadata",
                         MemoryCandidate(candidate, "metadata", 1.0),
                     )
             except Exception as exc:
                 errors.append(f"metadata:{exc!r}")
 
-        if len(found) < self.candidate_limit and memory.relationships:
+        if memory.relationships:
             subject_names = {
                 _normalise(relation.subject)
                 for relation in memory.relationships
@@ -1302,6 +1370,10 @@ class DeduplicationEngine:
             }
             try:
                 for canonical in predicate_names:
+                    if len(
+                        candidates_by_source.get("relationship", {})
+                    ) >= self.candidate_limit:
+                        break
                     aliases = predicate_aliases.get(canonical, [canonical])
                     subject_pattern = "^(?:" + "|".join(
                         re.escape(name) for name in subject_names if name
@@ -1325,33 +1397,37 @@ class DeduplicationEngine:
                         self.candidate_limit
                     ):
                         candidate = _record(document)
-                        found.setdefault(
-                            candidate.memory_id,
+                        add_candidate(
+                            "relationship",
                             MemoryCandidate(candidate, "relationship", 1.0),
                         )
-                        if len(found) >= self.candidate_limit:
+                        if len(
+                            candidates_by_source.get("relationship", {})
+                        ) >= self.candidate_limit:
                             break
             except Exception as exc:
                 errors.append(f"relationship:{exc!r}")
 
-        if len(found) < self.candidate_limit:
-            try:
-                cursor = self.memories.find(query).sort("updated_at", -1).limit(
-                    self.candidate_limit * 3
-                )
-                for document in cursor:
-                    candidate = _record(document)
-                    incoming_terms = _tokens(memory.content + " " + memory.summary)
-                    candidate_terms = _tokens(candidate.content + " " + candidate.summary)
-                    overlap = len(incoming_terms & candidate_terms) / max(1, len(incoming_terms | candidate_terms))
-                    if overlap >= 0.20:
-                        found.setdefault(candidate.memory_id, MemoryCandidate(candidate, "structural", overlap))
-                    if len(found) >= self.candidate_limit:
-                        break
-            except Exception as exc:
-                errors.append(f"mongo:{exc!r}")
+        try:
+            incoming_terms = _tokens(memory.content + " " + memory.summary)
+            cursor = self.memories.find(query).sort("updated_at", -1).limit(
+                self.candidate_limit * 3
+            )
+            for document in cursor:
+                candidate = _record(document)
+                candidate_terms = _tokens(candidate.content + " " + candidate.summary)
+                overlap = len(incoming_terms & candidate_terms) / max(1, len(incoming_terms | candidate_terms))
+                if overlap >= 0.20:
+                    add_candidate(
+                        "structural",
+                        MemoryCandidate(candidate, "structural", overlap),
+                    )
+                if len(candidates_by_source.get("structural", {})) >= self.candidate_limit:
+                    break
+        except Exception as exc:
+            errors.append(f"mongo:{exc!r}")
 
-        if self.pinecone is not None and self.embedding_function is not None and len(found) < self.candidate_limit:
+        if self.pinecone is not None and self.embedding_function is not None:
             try:
                 result = self.pinecone.query(
                     vector=self.embedding_function(embedding_text(memory.model_dump())),
@@ -1365,20 +1441,128 @@ class DeduplicationEngine:
                         document = self.memories.find_one({"user_id": memory.user_id, "memory_id": match["id"]})
                         if document and document.get("status") != "archived":
                             candidate = _record(document)
-                            current = found.get(candidate.memory_id)
-                            if current is None or (
-                                current.source == "vector"
-                                and score > current.score
-                            ) or (
-                                current.source not in {"fingerprint", "vector"}
-                                and score >= 0.80
-                            ):
-                                found[candidate.memory_id] = MemoryCandidate(
-                                    candidate, "vector", score
-                                )
+                            add_candidate(
+                                "vector",
+                                MemoryCandidate(candidate, "vector", score),
+                            )
             except Exception as exc:
                 errors.append(f"pinecone:{exc!r}")
-        return list(found.values())[: self.candidate_limit], errors
+
+        neo4j = getattr(self, "neo4j", None)
+        if neo4j is not None:
+            try:
+                entity_keys = {
+                    _normalise_entity(entity.name).casefold()
+                    for entity in memory.entities
+                    if entity.name.strip()
+                }
+                subject_keys = {
+                    _normalise_entity(relation.subject).casefold()
+                    for relation in memory.relationships
+                    if relation.subject.strip()
+                }
+                predicates = {
+                    normalize_relationship_predicate(relation.predicate)
+                    for relation in memory.relationships
+                    if relation.predicate.strip()
+                }
+                entity_keys.update(subject_keys)
+                object_keys = {
+                    _normalise_entity(relation.object).casefold()
+                    for relation in memory.relationships
+                    if relation.object.strip()
+                }
+                entity_keys.update(object_keys)
+                if entity_keys:
+                    graph_query = """
+                    MATCH (m:Memory {user_id: $user_id, status: 'active'})
+                          -[:MENTIONS]->(e:Entity {user_id: $user_id})
+                    WHERE e.key IN $entity_keys
+                    WITH DISTINCT m
+                    OPTIONAL MATCH (s:Entity {user_id: $user_id})-[r]->()
+                    WHERE r.user_id = $user_id
+                      AND r.memory_id = m.memory_id
+                      AND r.predicate IN $predicates
+                      AND s.key IN $subject_keys
+                    WITH m, count(DISTINCT r) AS relationship_matches
+                    RETURN m.memory_id AS memory_id, relationship_matches
+                    ORDER BY relationship_matches DESC, m.updated_at DESC
+                    LIMIT $limit
+                    """
+                    with neo4j.session() as session:
+                        graph_rows = session.run(
+                            graph_query,
+                            user_id=memory.user_id,
+                            entity_keys=sorted(entity_keys),
+                            subject_keys=sorted(subject_keys),
+                            predicates=sorted(predicates),
+                            limit=self.candidate_limit,
+                        )
+                        for row in graph_rows:
+                            memory_id = row.get("memory_id")
+                            if not isinstance(memory_id, str):
+                                continue
+                            document = self.memories.find_one({
+                                "user_id": memory.user_id,
+                                "memory_id": memory_id,
+                                "status": {"$ne": "archived"},
+                            })
+                            if document is None:
+                                continue
+                            candidate = _record(document)
+                            score = (
+                                1.0
+                                if row.get("relationship_matches", 0)
+                                else 0.5
+                            )
+                            add_candidate(
+                                "graph",
+                                MemoryCandidate(candidate, "graph", score),
+                            )
+            except Exception as exc:
+                errors.append(f"neo4j:{exc!r}")
+
+        source_priority = {
+            "fingerprint": 6,
+            "metadata": 5,
+            "relationship": 4,
+            "vector": 3,
+            "graph": 2,
+            "structural": 1,
+        }
+        found: dict[str, MemoryCandidate] = {}
+        for source in (
+            "fingerprint",
+            "metadata",
+            "relationship",
+            "structural",
+            "vector",
+            "graph",
+        ):
+            for candidate in candidates_by_source.get(source, {}).values():
+                memory_id = candidate.memory.memory_id
+                current = found.get(memory_id)
+                if current is None:
+                    found[memory_id] = candidate
+                elif candidate.source == "fingerprint":
+                    found[memory_id] = candidate
+                elif candidate.source == "vector" and candidate.score >= 0.80:
+                    if current.source != "fingerprint":
+                        found[memory_id] = candidate
+                elif current.source == "vector" and current.score >= 0.80:
+                    continue
+                elif source_priority[candidate.source] > source_priority[current.source]:
+                    found[memory_id] = candidate
+
+        ranked = sorted(
+            found.values(),
+            key=lambda candidate: (
+                source_priority[candidate.source],
+                candidate.score,
+            ),
+            reverse=True,
+        )
+        return ranked[: self.candidate_limit], errors
 
     def _evaluate(self, incoming: MemorySchema, candidates: Iterable[MemoryCandidate]) -> EvidenceEvaluation:
         incoming_terms = _tokens(incoming.content + " " + incoming.summary)
@@ -2003,19 +2187,54 @@ class DeduplicationEngine:
                         )
                     }
                 )
-        existing_operation = self.operations.find_one({"user_id": validated.user_id, "idempotency_key": validated.memory_id})
-        if existing_operation and existing_operation.get("state") == OperationState.COMPLETED.value:
-            return {"status": "already_processed", "result": existing_operation.get("result", {}), "search": {}, "operation_id": existing_operation["_id"]}
-        self._resolve_pending_from_exact_fact(validated)
+        operation_query = {
+            "user_id": validated.user_id,
+            "idempotency_key": validated.memory_id,
+        }
+
+        def replay_outcome(operation: Mapping[str, Any]) -> dict[str, Any]:
+            state = operation.get("state")
+            if state == OperationState.COMPLETED.value:
+                return {
+                    "status": "already_processed",
+                    "result": operation.get("result", {}),
+                    "search": {},
+                    "operation_id": operation["_id"],
+                }
+            status = {
+                OperationState.RECOVERY_REQUIRED.value: "recovery_required",
+                OperationState.RESTORED.value: "restored",
+            }.get(state, "already_processing")
+            return {
+                "status": status,
+                "state": state,
+                "operation_id": operation["_id"],
+            }
+
+        existing_operation = self.operations.find_one(operation_query)
+        if existing_operation:
+            return replay_outcome(existing_operation)
         operation_id = str(uuid.uuid4())
-        self.operations.insert_one({
-            "_id": operation_id, "user_id": validated.user_id, "idempotency_key": validated.memory_id,
-            "state": OperationState.RECEIVED.value,
-            "state_history": [{"state": OperationState.RECEIVED.value, "at": utc_now()}],
-            "created_at": utc_now(),
-            "updated_at": utc_now(),
-        })
         try:
+            self.operations.insert_one({
+                "_id": operation_id,
+                "user_id": validated.user_id,
+                "idempotency_key": validated.memory_id,
+                "state": OperationState.RECEIVED.value,
+                "state_history": [{
+                    "state": OperationState.RECEIVED.value,
+                    "at": utc_now(),
+                }],
+                "created_at": utc_now(),
+                "updated_at": utc_now(),
+            })
+        except DuplicateKeyError:
+            existing_operation = self.operations.find_one(operation_query)
+            if existing_operation is None:
+                raise
+            return replay_outcome(existing_operation)
+        try:
+            self._resolve_pending_from_exact_fact(validated)
             self._set_operation_state(operation_id, OperationState.ANALYZING)
             candidates, errors = self._find_candidates(validated)
             evaluation = self._evaluate(validated, candidates)
@@ -2048,6 +2267,10 @@ class DeduplicationEngine:
                             decision = self._decision_from_jev(decision, response)
                         else:
                             logger.warning(
+                                "JEv could not safely resolve a conflict; "
+                                "the conflict was sent for user review."
+                            )
+                            logger.debug(
                                 "JEv conflict decision rejected for memory_id=%s: %s",
                                 validated.memory_id,
                                 resolution_note,
@@ -2063,9 +2286,11 @@ class DeduplicationEngine:
                         "was sent for user review."
                     )
                     logger.warning(
-                        "JEv decision failed validation; preserving the conflict "
-                        "for user review without disabling later requests "
-                        "(memory_id=%s): %s",
+                        "JEv could not safely resolve a conflict; "
+                        "the conflict was sent for user review."
+                    )
+                    logger.debug(
+                        "JEv decision failed validation for memory_id=%s: %s",
                         validated.memory_id,
                         exc,
                     )
@@ -2075,6 +2300,10 @@ class DeduplicationEngine:
             )
             if not valid_decision:
                 logger.warning(
+                    "A deduplication conflict could not be resolved safely; "
+                    "the memory was sent for user review."
+                )
+                logger.debug(
                     "Deduplication decision rejected for memory_id=%s: %s",
                     validated.memory_id,
                     validation_note,
@@ -3597,14 +3826,18 @@ class DeduplicationEngine:
     ) -> None:
         if not superseded_memory_id:
             return
-        for review in self.list_pending_reviews(user_id, limit=500):
-            if review.get("target_memory_id") == superseded_memory_id:
-                self.resolve_review(
-                    user_id,
-                    review["review_id"],
-                    action="reject_incoming",
-                    resolved_by="automatic_correction",
-                )
+        reviews = self.reviews.find({
+            "user_id": user_id,
+            "status": "pending",
+            "target_memory_id": superseded_memory_id,
+        })
+        for review in reviews:
+            self.resolve_review(
+                user_id,
+                review["review_id"],
+                action="reject_incoming",
+                resolved_by="automatic_correction",
+            )
 
     @staticmethod
     def _review_pair_key(review: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -3642,6 +3875,10 @@ class DeduplicationEngine:
             )
             if not valid:
                 logger.warning(
+                    "JEv could not safely resolve a conflict; "
+                    "the conflict remains pending for user review."
+                )
+                logger.debug(
                     "JEv legacy conflict decision rejected for memory_id=%s: %s",
                     incoming.memory_id,
                     note,
@@ -3657,6 +3894,10 @@ class DeduplicationEngine:
             return resolved
         except (JevError, AttributeError, TypeError, ValueError) as exc:
             logger.warning(
+                "JEv could not safely resolve a conflict; "
+                "the conflict remains pending for user review."
+            )
+            logger.debug(
                 "JEv could not decide legacy conflict for memory_id=%s: %s",
                 incoming.memory_id,
                 exc,

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -17,6 +18,7 @@ import select
 import sys
 import threading
 import time
+from copy import deepcopy
 from typing import Any
 
 from dotenv import load_dotenv
@@ -52,6 +54,7 @@ load_dotenv()
 _background_stop = threading.Event()
 _background_thread: threading.Thread | None = None
 _background_lock = threading.Lock()
+logger = logging.getLogger(__name__)
 
 
 def _is_windows_console() -> bool:
@@ -142,16 +145,26 @@ def _normalise(text: str) -> str:
 
 
 def _fingerprint(document: dict[str, Any]) -> str:
+    timespan = document.get("timespan")
+    if not isinstance(timespan, dict):
+        timespan = {}
+    relationships = document.get("relationships")
+    if not isinstance(relationships, list):
+        relationships = []
     canonical = {
         "category": _normalise(str(document.get("category", ""))),
         "content": _normalise(str(document.get("content", ""))),
+        "timespan": {
+            "start": _normalise(str(timespan.get("start") or "")),
+            "end": _normalise(str(timespan.get("end") or "")),
+        },
         "relationships": sorted(
             (
                 _normalise(str(item.get("subject", ""))),
                 normalize_relationship_predicate(str(item.get("predicate", ""))),
                 _normalise(str(item.get("object", ""))),
             )
-            for item in document.get("relationships", [])
+            for item in relationships
             if isinstance(item, dict)
         ),
     }
@@ -160,31 +173,82 @@ def _fingerprint(document: dict[str, Any]) -> str:
     ).hexdigest()
 
 
+def _deduplication_context(document: dict[str, Any]) -> tuple[Any, ...]:
+    timespan = document.get("timespan")
+    if not isinstance(timespan, dict):
+        timespan = {}
+    entities = document.get("entities")
+    if not isinstance(entities, list):
+        entities = []
+    relationships = document.get("relationships")
+    if not isinstance(relationships, list):
+        relationships = []
+    content = str(document.get("content", ""))
+    numbers = tuple(re.findall(r"\b\d+(?:[.,]\d+)*\b", content))
+    negations = tuple(sorted(set(re.findall(
+        r"\b(?:not|no|never|without|cannot|can't|don't|doesn't|"
+        r"isn't|wasn't|won't|didn't)\b",
+        content.casefold(),
+    ))))
+    return (
+        _normalise(str(document.get("category", ""))),
+        _normalise(str(timespan.get("start") or "")),
+        _normalise(str(timespan.get("end") or "")),
+        tuple(sorted(
+            (
+                _normalise(str(item.get("name", ""))),
+                _normalise(str(item.get("type", ""))),
+            )
+            for item in entities
+            if isinstance(item, dict)
+        )),
+        tuple(sorted(
+            (
+                _normalise(str(item.get("subject", ""))),
+                normalize_relationship_predicate(str(item.get("predicate", ""))),
+                _normalise(str(item.get("object", ""))),
+            )
+            for item in relationships
+            if isinstance(item, dict)
+        )),
+        numbers,
+        negations,
+    )
+
+
 def deduplicate_extracted_memories(
-    documents: list[dict[str, Any]],
+    documents: list[Any],
     *,
     fuzzy_threshold: int = 92,
-) -> list[dict[str, Any]]:
+) -> list[Any]:
     """Remove exact or nearly identical memories produced for one input."""
-    unique: list[dict[str, Any]] = []
+    unique: list[Any] = []
     fingerprints: set[str] = set()
 
     for document in documents:
         if not isinstance(document, dict):
+            unique.append(document)
+            continue
+
+        content = _normalise(str(document.get("content", "")))
+        if not content:
+            unique.append(document)
             continue
 
         fingerprint = _fingerprint(document)
         if fingerprint in fingerprints:
             continue
 
-        content = _normalise(str(document.get("content", "")))
-        if not content:
-            continue
-
+        context = _deduplication_context(document)
         if any(
-            fuzz.token_set_ratio(content, _normalise(str(existing.get("content", ""))))
-            >= fuzzy_threshold
+            _deduplication_context(existing) == context
+            and fuzz.token_set_ratio(
+                content,
+                _normalise(str(existing.get("content", ""))),
+            ) >= fuzzy_threshold
             for existing in unique
+            if isinstance(existing, dict)
+            and _normalise(str(existing.get("content", "")))
         ):
             continue
 
@@ -194,7 +258,7 @@ def deduplicate_extracted_memories(
     return unique
 
 
-def extract_memories(user_input: str) -> list[dict[str, Any]]:
+def extract_memories(user_input: str) -> list[Any]:
     """Extract structured memories using the configured Groq model."""
     response = Extractor.invoke(
         [
@@ -229,7 +293,7 @@ def _review_scope_keys(review: dict[str, Any]) -> set[tuple[str, str]]:
 
 
 def _is_relevant_review_correction(
-    extracted: list[dict[str, Any]],
+    extracted: list[Any],
     review: dict[str, Any],
 ) -> list[dict[str, Any]]:
     """Keep only corrections matching the disputed relationship or category."""
@@ -245,11 +309,14 @@ def _is_relevant_review_correction(
         }
         return [
             fact for fact in extracted
+            if isinstance(fact, dict)
             if _normalise(str(fact.get("category", ""))) in categories
         ]
 
     relevant = []
     for fact in extracted:
+        if not isinstance(fact, dict):
+            continue
         for relation in fact.get("relationships", []):
             if not isinstance(relation, dict):
                 continue
@@ -266,7 +333,7 @@ def _is_relevant_review_correction(
 def _save_extracted_memories(
     user_id: str,
     user_input: str,
-    extracted: list[dict[str, Any]],
+    extracted: list[Any],
     speaker: str,
     source_reliability: float | None = None,
     *,
@@ -276,47 +343,82 @@ def _save_extracted_memories(
         return []
 
     _start_background_sync()
-    for document in extracted:
-        for relationship in document.get("relationships", []):
-            if isinstance(relationship, dict):
-                relationship["predicate"] = normalize_relationship_predicate(
-                    str(relationship.get("predicate", ""))
-                )
-        document.setdefault(
-            "source",
-            {
-                "speaker": speaker,
-                "timestamp": None,
-                "source_type": "conversation",
-            },
-        )
-        if not isinstance(document["source"], dict):
-            document["source"] = {
-                "speaker": speaker,
-                "timestamp": None,
-                "source_type": "conversation",
-            }
-        document["source"].setdefault("speaker", speaker)
-        document["source"].setdefault("timestamp", None)
-        document["source"].setdefault("source_type", "conversation")
-        # Reliability is supplied by the source integration, not inferred.
-        document["source"].pop("reliability", None)
-        if source_reliability is not None:
-            document["source"]["reliability"] = source_reliability
-        if _is_explicit_correction(user_input):
-            metadata = document.setdefault("metadata", {})
-            if isinstance(metadata, dict):
-                metadata["explicit_correction"] = True
+    prepared: list[tuple[Any, dict[str, Any] | None, Exception | None]] = []
+    for raw_memory in extracted:
+        if not isinstance(raw_memory, dict):
+            prepared.append((
+                raw_memory,
+                None,
+                TypeError("Extracted memory must be a JSON object."),
+            ))
+            continue
+        try:
+            memory = deepcopy(raw_memory)
+            relationships = memory.get("relationships", [])
+            if isinstance(relationships, list):
+                for relationship in relationships:
+                    if isinstance(relationship, dict):
+                        relationship["predicate"] = normalize_relationship_predicate(
+                            str(relationship.get("predicate", ""))
+                        )
+            source = memory.get("source")
+            if source is None:
+                source = {}
+            if not isinstance(source, dict):
+                raise TypeError("Extracted memory source must be an object.")
+            memory["source"] = source
+            source.setdefault("speaker", speaker)
+            source.setdefault("timestamp", None)
+            source.setdefault("source_type", "conversation")
+            # Reliability is supplied by the source integration, not inferred.
+            source.pop("reliability", None)
+            if source_reliability is not None:
+                source["reliability"] = source_reliability
+            if _is_explicit_correction(user_input):
+                metadata = memory.setdefault("metadata", {})
+                if isinstance(metadata, dict):
+                    metadata["explicit_correction"] = True
+            if not isinstance(memory.get("content"), str) or not memory["content"].strip():
+                raise ValueError("Extracted memory content must not be empty.")
+            document = MemoryFactory.to_documents(
+                [memory],
+                user_id.strip(),
+                speaker,
+            )[0]
+            prepared.append((raw_memory, document, None))
+        except Exception as exc:
+            prepared.append((raw_memory, None, exc))
 
-    documents = MemoryFactory.to_documents(extracted, user_id.strip(), speaker)
     outcomes: list[dict[str, Any]] = []
 
     if not quiet:
-        print(f"\nExtracted {len(documents)} memories:")
-        for document in documents:
-            print(f"  - {document['content']}")
+        print(f"\nExtracted {len(extracted)} memories:")
+        for _, document, error in prepared:
+            if document is not None:
+                print(f"  - {document['content']}")
+            elif error is not None:
+                print("  - [invalid extracted memory]")
 
-    for document in documents:
+    for raw_memory, document, validation_error in prepared:
+        if validation_error is not None:
+            logger.warning(
+                "Extracted memory failed validation (%s); preserving its "
+                "payload and error in the returned failure record.",
+                type(validation_error).__name__,
+            )
+            outcomes.append({
+                "status": "failed",
+                "memory": raw_memory,
+                "error": repr(validation_error),
+            })
+            if not quiet:
+                print(
+                    "[bold red]Invalid extracted memory; failure details "
+                    "are available in the returned result.[/bold red]"
+                )
+            continue
+        if document is None:
+            raise RuntimeError("Prepared memory has neither a document nor an error.")
         try:
             outcome = save_memory_to_engine(document)
             outcomes.append(outcome)
@@ -329,8 +431,20 @@ def _save_extracted_memories(
                     action = "kept both (auto-resolved)"
                 print(f"Memory: {action}")
         except Exception as exc:
-            print(f"[bold red]Failed to save memory:[/bold red] {exc}")
-            raise
+            logger.error(
+                "Extracted memory save failed (%s); continuing with the batch.",
+                type(exc).__name__,
+            )
+            outcomes.append({
+                "status": "failed",
+                "memory": document,
+                "error": repr(exc),
+            })
+            if not quiet:
+                print(
+                    "[bold red]Memory could not be saved; failure details "
+                    "are available in the returned result.[/bold red]"
+                )
 
     return outcomes
 
@@ -478,15 +592,36 @@ def _prompt_due_reviews(user_id: str) -> None:
                     "user",
                     quiet=True,
                 )
-                corrected_id = (
-                    (outcomes[0].get("result") or {}).get("memory_id")
-                    if outcomes
-                    else None
+                corrected_result = next(
+                    (
+                        item.get("result") or {}
+                        for item in outcomes
+                        if item.get("status") != "failed"
+                        and isinstance(item.get("result"), dict)
+                    ),
+                    None,
                 )
-                if any(
+                if corrected_result is None:
+                    print(
+                        "[bold red]Correction could not be saved; "
+                        "the review remains pending.[/bold red]"
+                    )
+                    return
+                corrected_id = (
+                    corrected_result.get("memory_id")
+                    or corrected_result.get("target_memory_id")
+                )
+                review_is_pending = any(
                     item.get("review_id") == review["review_id"]
                     for item in list_reviews(user_id, limit=500)
-                ):
+                )
+                if review_is_pending and not corrected_id:
+                    print(
+                        "[bold red]Correction was saved without a memory "
+                        "reference; the review remains pending.[/bold red]"
+                    )
+                    return
+                if review_is_pending:
                     resolve_review(
                         user_id,
                         review["review_id"],
@@ -497,7 +632,14 @@ def _prompt_due_reviews(user_id: str) -> None:
         except (EOFError, KeyboardInterrupt):
             return
         except Exception as exc:
-            print(f"[bold red]Unable to resolve review:[/bold red] {exc}")
+            logger.error(
+                "Unable to resolve review (%s).",
+                type(exc).__name__,
+            )
+            print(
+                "[bold red]Unable to resolve this review; it remains pending."
+                "[/bold red]"
+            )
             return
 
 
@@ -545,7 +687,14 @@ def run_terminal(user_id: str | None = None) -> None:
         try:
             save_memory(user_id=user_id, user_input=user_input)
         except Exception as exc:
-            print(f"[bold red]Unable to process input:[/bold red] {exc}")
+            logger.error(
+                "Unable to process terminal input (%s).",
+                type(exc).__name__,
+            )
+            print(
+                "[bold red]Unable to process this input; please retry."
+                "[/bold red]"
+            )
 
 
 if __name__ == "__main__":

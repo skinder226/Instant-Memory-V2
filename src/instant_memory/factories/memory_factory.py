@@ -41,7 +41,13 @@ class MemoryFactory:
                 "valid_until": None,
                 "is_current": True
             }
-            item["source"]["speaker"] = speaker
+            source = item.get("source")
+            if source is None:
+                source = {}
+            if not isinstance(source, dict):
+                raise TypeError("Memory source must be a dictionary.")
+            source["speaker"] = speaker
+            item["source"] = source
 
 
             memory = cls.create(item)

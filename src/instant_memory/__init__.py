@@ -1,2 +1,5 @@
 def main() -> None:
-    print("Hello from instant-memory!")
+    """Start the interactive memory-ingestion terminal."""
+    from .save_mem import run_terminal
+
+    run_terminal()
