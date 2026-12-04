@@ -15,12 +15,14 @@ Optional
     MONGODB_DB (instant_memory), MONGODB_TIMEOUT_MS (10000), MONGODB_MAX_POOL (100)
 
     Pinecone (vector search):   PINECONE_API_KEY + PINECONE_INDEX (or PINECONE_HOST)
-    Embeddings (needed with Pinecone; OpenAI-compatible API):
-        EMBEDDING_API_KEY (falls back to OPENAI_API_KEY), EMBEDDING_MODEL
-        (text-embedding-3-small), EMBEDDING_BASE_URL, EMBEDDING_DIMENSIONS
+    Embeddings (needed with Pinecone): GOOGLE_API_KEY for Gemini, or an
+        OpenAI-compatible EMBEDDING_API_KEY / OPENAI_API_KEY,
+        EMBEDDING_MODEL, EMBEDDING_BASE_URL, EMBEDDING_DIMENSIONS
     Neo4j (graph search):       NEO4J_URI + NEO4J_USER + NEO4J_PASSWORD
 
-    JEV_MODEL, JEV_URL, JEV_MIN_CONFIDENCE (0.80), JEV_STRICT_CONFIDENCE (0.90)
+    JEV_MODEL (typesafe/jev-1.14), JEV_URL
+    (https://openrouter.ai/api/alpha/decisions), JEV_MIN_CONFIDENCE (0.80),
+    JEV_STRICT_CONFIDENCE (0.90)
     DEDUP_CANDIDATE_LIMIT (8), DEDUP_VECTOR_MIN_SCORE (0.0)
 
     Worker: WORKER_LEASE_SECONDS (120), WORKER_MAX_ATTEMPTS (8),
@@ -34,6 +36,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -54,6 +57,20 @@ except ImportError:  # pragma: no cover
     pass
 
 logger = logging.getLogger("instant_memory.config")
+
+_TRANSIENT_EMBEDDING_ERROR_NAMES = {
+    "connecterror",
+    "connecttimeout",
+    "deadlineexceeded",
+    "internalservererror",
+    "readtimeout",
+    "remoteprotocolerror",
+    "resourceexhausted",
+    "serviceunavailable",
+    "timeout",
+    "timeoutexception",
+    "unavailable",
+}
 
 
 # ============================================================
@@ -94,6 +111,8 @@ class Settings:
     mongodb_max_pool: int
 
     jev_api_key: str
+    jev_model: str
+    jev_url: str
     jev_min_confidence: float
     jev_strict_confidence: float
     candidate_limit: int
@@ -130,12 +149,21 @@ class Settings:
 
 
 def load_settings() -> Settings:
+    pinecone_api_key = _get("PINECONE_API_KEY")
+    if not pinecone_api_key:
+        possible_pinecone_key = _get("EMBEDDING_API_KEY")
+        if possible_pinecone_key and possible_pinecone_key.startswith("pcsk_"):
+            pinecone_api_key = possible_pinecone_key
+
     settings = Settings(
         mongodb_uri=_require("MONGODB_URI"),
-        mongodb_db=_get("MONGODB_DB", "instant_memory"),
+        mongodb_db=_get("MONGODB_DB", _get("MONGODB_DATABASE", "instant_memory")),
         mongodb_timeout_ms=_number("MONGODB_TIMEOUT_MS", 10_000, int),
         mongodb_max_pool=_number("MONGODB_MAX_POOL", 100, int),
         jev_api_key=_require("OPENROUTER_API_KEY"),
+        jev_model=_get("JEV_MODEL", JevClient.DEFAULT_MODEL)
+        or JevClient.DEFAULT_MODEL,
+        jev_url=_get("JEV_URL", JevClient.DEFAULT_URL) or JevClient.DEFAULT_URL,
         jev_min_confidence=_number(
             "JEV_MIN_CONFIDENCE", JEV_MIN_CONFIDENCE, float
         ),
@@ -144,7 +172,7 @@ def load_settings() -> Settings:
         ),
         candidate_limit=_number("DEDUP_CANDIDATE_LIMIT", 8, int),
         vector_min_score=_number("DEDUP_VECTOR_MIN_SCORE", 0.0, float),
-        pinecone_api_key=_get("PINECONE_API_KEY"),
+        pinecone_api_key=pinecone_api_key,
         pinecone_index=_get("PINECONE_INDEX"),
         pinecone_host=_get("PINECONE_HOST"),
         embedding_api_key=_get("EMBEDDING_API_KEY", _get("OPENAI_API_KEY")),
@@ -190,12 +218,82 @@ def load_settings() -> Settings:
 # CLIENT FACTORIES
 # ============================================================
 
+def _is_transient_embedding_error(error: Exception) -> bool:
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        code = getattr(current, "status_code", None)
+        if code is None:
+            code = getattr(current, "code", None)
+        if isinstance(code, int) and (code == 429 or code >= 500):
+            return True
+        if type(current).__name__.casefold() in _TRANSIENT_EMBEDDING_ERROR_NAMES:
+            return True
+        message = str(current).casefold()
+        if any(
+            phrase in message
+            for phrase in (
+                "server disconnected",
+                "connection reset",
+                "connection aborted",
+                "temporarily unavailable",
+                "timed out",
+            )
+        ):
+            return True
+        current = current.__cause__ or current.__context__
+    return False
+
+
+def _embed_with_retry(
+    embed: Callable[[], list[float]],
+    *,
+    max_attempts: int = 3,
+) -> list[float]:
+    for attempt in range(max_attempts):
+        try:
+            return embed()
+        except Exception as exc:
+            if attempt + 1 >= max_attempts or not _is_transient_embedding_error(exc):
+                raise
+            delay = min(2.0, 0.5 * (2 ** attempt))
+            logger.warning(
+                "Transient Google embedding failure; retrying attempt %d/%d "
+                "in %.1fs: %r",
+                attempt + 2,
+                max_attempts,
+                delay,
+                exc,
+            )
+            time.sleep(delay)
+    raise RuntimeError("Embedding retry loop exited unexpectedly.")
+
+
 def build_embedder(settings: Settings) -> Callable[[str], list[float]]:
     """
     OpenAI-compatible embeddings. If the project already has an embedding
     function, replace the body of this function with it. It is the only
     place embeddings are created, for both the engine and the worker.
     """
+    google_api_key = _get("GOOGLE_API_KEY")
+    if google_api_key and not settings.embedding_base_url:
+        from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+        model = GoogleGenerativeAIEmbeddings(
+            model="gemini-embedding-001",
+            google_api_key=google_api_key,
+            task_type="RETRIEVAL_DOCUMENT",
+            output_dimensionality=(
+                settings.embedding_dimensions or 1536
+            ),
+        )
+
+        def google_embed(text: str) -> list[float]:
+            return _embed_with_retry(lambda: model.embed_query(text))
+
+        return google_embed
+
     from openai import OpenAI
 
     client = OpenAI(
@@ -231,14 +329,69 @@ def _build_mongo_db(settings: Settings):
 
 
 def _build_pinecone_index(settings: Settings):
-    from pinecone import Pinecone
+    from pinecone import Pinecone, ServerlessSpec
 
     client = Pinecone(api_key=settings.pinecone_api_key)
 
     if settings.pinecone_host:
         return client.Index(host=settings.pinecone_host)
 
-    return client.Index(settings.pinecone_index)
+    index_name = settings.pinecone_index
+    if not index_name:
+        raise RuntimeError("Pinecone index name is required.")
+
+    try:
+        indexes = client.list_indexes()
+        existing_names = (
+            indexes.names()
+            if hasattr(indexes, "names")
+            else [index.name for index in getattr(indexes, "indexes", [])]
+        )
+    except Exception as exc:
+        raise RuntimeError(f"Unable to list Pinecone indexes: {exc!r}") from exc
+
+    if index_name not in existing_names:
+        dimension = settings.embedding_dimensions or 1536
+        cloud = _get("PINECONE_CLOUD", "aws") or "aws"
+        region = _get("PINECONE_REGION", "us-east-1") or "us-east-1"
+
+        logger.info(
+            "Pinecone index %s does not exist; creating it (dimension=%d, cloud=%s, region=%s)",
+            index_name,
+            dimension,
+            cloud,
+            region,
+        )
+        client.create_index(
+            name=index_name,
+            dimension=dimension,
+            metric="cosine",
+            spec=ServerlessSpec(cloud=cloud, region=region),
+        )
+
+    try:
+        index = client.Index(index_name)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Pinecone index {index_name!r} could not be opened: {exc!r}"
+        ) from exc
+
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        try:
+            status = index.describe_index_stats()
+            if status is not None:
+                break
+        except Exception:
+            pass
+
+        time.sleep(2)
+    else:
+        raise RuntimeError(
+            f"Pinecone index {index_name!r} did not become ready within 120 seconds."
+        )
+
+    return index
 
 
 def _build_neo4j_driver(settings: Settings):
@@ -285,7 +438,11 @@ def get_pinecone_index():
     if not settings.pinecone_enabled:
         return None
 
-    return _once("pinecone", lambda: _build_pinecone_index(settings))
+    try:
+        return _once("pinecone", lambda: _build_pinecone_index(settings))
+    except Exception as exc:
+        logger.warning("Pinecone unavailable; memory saving will continue without it: %r", exc)
+        return None
 
 
 def get_neo4j_driver():
@@ -295,7 +452,11 @@ def get_neo4j_driver():
     if not settings.neo4j_enabled:
         return None
 
-    return _once("neo4j", lambda: _build_neo4j_driver(settings))
+    try:
+        return _once("neo4j", lambda: _build_neo4j_driver(settings))
+    except Exception as exc:
+        logger.warning("Neo4j unavailable; memory saving will continue without it: %r", exc)
+        return None
 
 
 def get_embedder():
@@ -317,7 +478,11 @@ def get_engine() -> DeduplicationEngine:
             pinecone_index=get_pinecone_index(),
             neo4j_driver=get_neo4j_driver(),
             embedding_function=get_embedder(),
-            jev=JevClient(api_key=settings.jev_api_key),
+            jev=JevClient(
+                api_key=settings.jev_api_key,
+                model=settings.jev_model,
+                url=settings.jev_url,
+            ),
             candidate_limit=settings.candidate_limit,
             min_confidence=settings.jev_min_confidence,
             strict_confidence=settings.jev_strict_confidence,

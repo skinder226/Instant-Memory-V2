@@ -66,6 +66,11 @@ Examples:
 - Do not generate memory_id or user_id.
 - Do not invent timestamps. Use null when unavailable.
 - The speaker is the user.
+- Use metadata only for deduplication hints grounded in the content. When
+  there is exactly one relationship, set fact_key to the normalized
+  "subject|predicate" pair (for example "user|works_at"). Add concise tags
+  and aliases only when they are directly supported by the statement.
+  Leave fact_key null and the lists empty when uncertain.
 - If no useful information exists, return an empty array.
 
 ==================================================
@@ -121,6 +126,9 @@ IMPORTANT ENTITY RULES:
 - Do not create a relationship if its subject or object is missing from the entities list.
 - Use consistent entity names across entities and relationships.
 - For references such as "I", "me", "myself", or "the user", normalize the entity name to "User" and its type to "Person".
+- Use canonical relationship predicates. For employment, use exactly "WORKS_AT".
+- Use canonical names such as "HAS_NAME", "LIVES_IN", "LOCATED_IN", and "USES".
+- Do not invent a new predicate spelling for the same meaning.
 
 ==================================================
 5. MEMORY CONTENT RULES
@@ -265,7 +273,10 @@ Always provide:
 The source timestamp represents when the memory was recorded,
 not the time mentioned in the user's message.
 
-The application will normalize source_type.
+The application will normalize source_type and may attach a trusted
+source.reliability score supplied by the calling application. Always set
+source.reliability to null here. Do not estimate reliability from the wording
+or confidence in the extracted fact.
 
 ==================================================
 9. REQUIRED OUTPUT FORMAT
@@ -309,10 +320,15 @@ Every item must follow this structure:
     "source": {
         "speaker": "user",
         "timestamp": null,
-        "source_type": "user"
+        "source_type": "user",
+        "reliability": null
     },
 
-    "metadata": {}
+    "metadata": {
+        "fact_key": "user|works_at",
+        "tags": ["employment"],
+        "aliases": []
+    }
 }
 
 ==================================================

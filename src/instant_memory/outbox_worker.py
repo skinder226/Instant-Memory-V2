@@ -26,7 +26,7 @@ How it works
 
 Neo4j graph model written by this worker (the engine's graph search reads it)
     (:Memory {user_id, memory_id, status, ...})-[:MENTIONS]->(:Entity {user_id, key, name, type})
-    (:Entity)-[:RELATES_TO {user_id, memory_id, predicate}]->(:Entity)
+    (:Entity)-[:WORKS_AT|MEMBER_OF|HAS_NAME|... {user_id, memory_id}]->(:Entity)
 Entities are scoped per user. `key` is the lowercase, trimmed entity name.
 """
 
@@ -36,6 +36,7 @@ import argparse
 import json
 import logging
 import random
+import re
 import signal
 import threading
 import time
@@ -56,6 +57,7 @@ from instant_memory.config import (
 from instant_memory.deduplication_engine import (
     DeduplicationEngine,
     embedding_text,
+    normalize_relationship_predicate,
     utc_now,
 )
 from instant_memory.memory_service import outbox_stats
@@ -78,8 +80,9 @@ GRAPH_SCHEMA = [
 # Remove the relationships this memory created. Must run BEFORE the
 # MENTIONS links are replaced, because it finds them through MENTIONS.
 Q_REMOVE_RELATIONSHIPS = """
-MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})
-      -[:MENTIONS]->(:Entity)-[r:RELATES_TO {memory_id: $memory_id}]-()
+MATCH ()-[r]->()
+WHERE r.user_id = $user_id
+  AND r.memory_id = $memory_id
 WITH DISTINCT r
 DELETE r
 """
@@ -91,6 +94,19 @@ SET m.status = $status,
     m.category = $category,
     m.importance = $importance,
     m.confidence = $confidence,
+    m.stability = $stability,
+    m.reusability = $reusability,
+    m.revision = $revision,
+    m.fingerprint = $fingerprint,
+    m.timespan_start = $timespan_start,
+    m.timespan_end = $timespan_end,
+    m.valid_from = $valid_from,
+    m.valid_until = $valid_until,
+    m.is_current = $is_current,
+    m.source_timestamp = $source_timestamp,
+    m.source_speaker = $source_speaker,
+    m.source_type = $source_type,
+    m.metadata_json = $metadata_json,
     m.updated_at = $updated_at
 WITH m
 OPTIONAL MATCH (m)-[old:MENTIONS]->(:Entity)
@@ -105,17 +121,6 @@ SET e.name = coalesce(e.name, ent.name),
     e.type = CASE WHEN ent.type <> '' THEN ent.type
                   ELSE coalesce(e.type, '') END
 MERGE (m)-[:MENTIONS]->(e)
-"""
-
-Q_CREATE_RELATIONSHIPS = """
-UNWIND $relationships AS rel
-MATCH (s:Entity {user_id: $user_id, key: rel.subject_key})
-MATCH (o:Entity {user_id: $user_id, key: rel.object_key})
-MERGE (s)-[:RELATES_TO {
-    user_id: $user_id,
-    memory_id: $memory_id,
-    predicate: rel.predicate
-}]->(o)
 """
 
 Q_DELETE_MEMORY = """
@@ -237,6 +242,10 @@ class OutboxWorker:
             },
             "completed",
         )
+        self._set_memory_sync_status(target, row, "completed", None)
+        operation_id = row.get("operation_id")
+        if operation_id:
+            self.engine._complete_if_synchronized(operation_id)
 
     def _backoff(self, attempts: int) -> float:
         delay = min(self.backoff_cap, self.backoff_base * (2 ** (attempts - 1)))
@@ -244,7 +253,12 @@ class OutboxWorker:
 
     def _fail(self, target: str, row: dict, exc: Exception):
         attempts = row[target]["attempts"]  # already counted by _claim
-        error = repr(exc)[:1000]
+        detail = str(exc).strip()
+        error = (
+            f"{type(exc).__name__}: {detail}"
+            if detail
+            else repr(exc)
+        )[:1000]
 
         if attempts >= self.max_attempts:
             logger.error(
@@ -275,6 +289,8 @@ class OutboxWorker:
             }
 
         self._finish(target, row, fields, "failure")
+        memory_status = "failed" if attempts >= self.max_attempts else "pending"
+        self._set_memory_sync_status(target, row, memory_status, error)
 
     # --------------------------------------------------------
     # Pinecone
@@ -289,6 +305,44 @@ class OutboxWorker:
 
             raise
 
+    def _verify_pinecone_vector(self, memory_id: str, namespace: str) -> bool:
+        """Confirm the vector is visible after upsert or delete."""
+        for attempt in range(5):
+            try:
+                response = self.pinecone.fetch(ids=[memory_id], namespace=namespace)
+                if isinstance(response, dict):
+                    vectors = response.get("vectors", {})
+                else:
+                    vectors = getattr(response, "vectors", {}) or {}
+                    if hasattr(vectors, "to_dict"):
+                        vectors = vectors.to_dict()
+                if memory_id in vectors:
+                    return True
+            except Exception:
+                if attempt == 4:
+                    raise
+            time.sleep(1)
+        return False
+
+    def _set_memory_sync_status(
+        self,
+        target: str,
+        row: dict,
+        status: str,
+        error: str | None,
+    ) -> None:
+        """Mirror the outbox result on the authoritative MongoDB memory."""
+        self.engine.memories.update_one(
+            {"user_id": row["user_id"], "memory_id": row["memory_id"]},
+            {
+                "$set": {
+                    f"sync_status.{target}.status": status,
+                    f"sync_status.{target}.error": error,
+                    f"sync_status.{target}.updated_at": utc_now(),
+                }
+            },
+        )
+
     def _sync_pinecone(self, row: dict, memory: dict | None):
         memory_id = row["memory_id"]
         namespace = row["user_id"]  # the engine queries this namespace
@@ -302,9 +356,7 @@ class OutboxWorker:
             return
 
         vector = self.embed(
-            embedding_text(
-                memory["content"], memory["summary"], memory["category"]
-            )
+            embedding_text(memory)
         )
 
         if (
@@ -316,19 +368,77 @@ class OutboxWorker:
                 f"{self.embedding_dimensions}."
             )
 
+        metadata = {
+            "memory_id": memory_id,
+            "user_id": memory["user_id"],
+            "status": "active",
+            "memory_type": memory.get("memory_type", ""),
+            "category": memory.get("category", ""),
+            "confidence": float(memory.get("confidence", 0.0)),
+            "importance": float(memory.get("importance", 0.0)),
+            "stability": memory.get("stability", "unknown"),
+            "reusability": memory.get("reusability", "low"),
+            "revision": int(memory.get("revision", 1)),
+            "fingerprint": memory.get("fingerprint", ""),
+            "timespan_start": self._metadata_value(
+                (memory.get("timespan") or {}).get("start")
+            ),
+            "timespan_end": self._metadata_value(
+                (memory.get("timespan") or {}).get("end")
+            ),
+            "valid_from": self._metadata_datetime(
+                (memory.get("validity") or {}).get("valid_from")
+            ),
+            "valid_until": self._metadata_datetime(
+                (memory.get("validity") or {}).get("valid_until")
+            ),
+            "is_current": (memory.get("validity") or {}).get(
+                "is_current", True
+            ),
+            "source_timestamp": self._metadata_datetime(
+                (memory.get("source") or {}).get("timestamp")
+            ),
+            "source_speaker": (memory.get("source") or {}).get("speaker"),
+            "source_type": (memory.get("source") or {}).get("source_type"),
+            "metadata_json": json.dumps(
+                memory.get("metadata") or {},
+                sort_keys=True,
+                separators=(",", ":"),
+                default=self._json_default,
+            ),
+        }
+        metadata = {
+            key: value for key, value in metadata.items() if value is not None
+        }
+
         self.pinecone.upsert(
             vectors=[{
                 "id": memory_id,
                 "values": vector,
-                "metadata": {
-                    "memory_id": memory_id,
-                    "user_id": memory["user_id"],
-                    "status": "active",
-                    "memory_type": memory.get("memory_type", ""),
-                    "category": memory.get("category", ""),
-                },
+                "metadata": metadata,
             }],
             namespace=namespace,
+        )
+
+        if not self._verify_pinecone_vector(memory_id, namespace):
+            raise RuntimeError(
+                f"Pinecone verification failed: memory {memory_id} was not found"
+            )
+
+    @staticmethod
+    def _metadata_datetime(value):
+        return value.isoformat() if hasattr(value, "isoformat") else value
+
+    @classmethod
+    def _metadata_value(cls, value):
+        return cls._metadata_datetime(value) if value is not None else None
+
+    @staticmethod
+    def _json_default(value):
+        if hasattr(value, "isoformat"):
+            return value.isoformat()
+        raise TypeError(
+            f"Unsupported metadata value for index serialization: {type(value).__name__}"
         )
 
     # --------------------------------------------------------
@@ -344,8 +454,8 @@ class OutboxWorker:
             for statement in GRAPH_SCHEMA:
                 session.run(statement).consume()
 
-    @staticmethod
-    def _graph_params(memory: dict) -> dict:
+    @classmethod
+    def _graph_params(cls, memory: dict) -> dict:
         entities: dict[str, dict] = {}
 
         def add_entity(name: str, entity_type: str = ""):
@@ -376,6 +486,8 @@ class OutboxWorker:
             if not (subject and predicate and obj):
                 continue
 
+            predicate = normalize_relationship_predicate(predicate)
+
             # Every entity a memory touches is linked by MENTIONS, so
             # cleanup can always find its relationships.
             add_entity(subject)
@@ -388,6 +500,8 @@ class OutboxWorker:
             })
 
         updated_at = memory.get("updated_at")
+        timespan = memory.get("timespan") or {}
+        source = memory.get("source") or {}
 
         return {
             "user_id": memory["user_id"],
@@ -397,6 +511,26 @@ class OutboxWorker:
             "category": memory.get("category", ""),
             "importance": float(memory.get("importance", 0.0)),
             "confidence": float(memory.get("confidence", 0.0)),
+            "stability": memory.get("stability", "unknown"),
+            "reusability": memory.get("reusability", "low"),
+            "revision": int(memory.get("revision", 1)),
+            "fingerprint": memory.get("fingerprint", ""),
+            "timespan_start": timespan.get("start"),
+            "timespan_end": timespan.get("end"),
+            "valid_from": (memory.get("validity") or {}).get("valid_from"),
+            "valid_until": (memory.get("validity") or {}).get("valid_until"),
+            "is_current": (memory.get("validity") or {}).get("is_current", True),
+            "source_timestamp": cls._metadata_datetime(
+                source.get("timestamp")
+            ),
+            "source_speaker": source.get("speaker"),
+            "source_type": source.get("source_type"),
+            "metadata_json": json.dumps(
+                memory.get("metadata") or {},
+                sort_keys=True,
+                separators=(",", ":"),
+                default=cls._json_default,
+            ),
             "updated_at": updated_at.isoformat() if updated_at else None,
             "entities": list(entities.values()),
             "relationships": relationships,
@@ -417,11 +551,26 @@ class OutboxWorker:
                 Q_LINK_ENTITIES, **scope, entities=params["entities"]
             ).consume()
 
-        if params["relationships"]:
+        for relationship in params["relationships"]:
+            predicate = relationship["predicate"]
+            if not re.fullmatch(r"[A-Z][A-Z0-9_]*", predicate):
+                raise ValueError(f"Invalid relationship predicate: {predicate!r}")
+
+            query = f"""
+            MATCH (s:Entity {{user_id: $user_id, key: $subject_key}})
+            MATCH (o:Entity {{user_id: $user_id, key: $object_key}})
+            MERGE (s)-[r:`{predicate}` {{
+                user_id: $user_id,
+                memory_id: $memory_id
+            }}]->(o)
+            SET r.predicate = $predicate
+            """
             tx.run(
-                Q_CREATE_RELATIONSHIPS,
+                query,
                 **scope,
-                relationships=params["relationships"],
+                subject_key=relationship["subject_key"],
+                object_key=relationship["object_key"],
+                predicate=predicate,
             ).consume()
 
     @staticmethod
@@ -502,6 +651,13 @@ class OutboxWorker:
         return True
 
     def run_forever(self):
+        recovery = self.engine.recover_incomplete_operations()
+        if recovery["recovered"] or recovery["failed"]:
+            logger.info(
+                "Startup mutation recovery: recovered=%d failed=%d",
+                recovery["recovered"],
+                recovery["failed"],
+            )
         if not self.targets:
             logger.warning(
                 "No sync targets configured (set PINECONE_* and/or NEO4J_*)."
@@ -511,23 +667,33 @@ class OutboxWorker:
         self.ensure_graph_schema()
 
         logger.info("Outbox worker started, targets=%s", self.targets)
+        threads: list[threading.Thread] = []
 
-        while not self.stop.is_set():
-            did_work = False
-
-            for target in self.targets:
-                if self.stop.is_set():
-                    break
+        def target_loop(target: str) -> None:
+            while not self.stop.is_set():
+                did_work = False
 
                 try:
-                    did_work = self.process_one(target) or did_work
+                    did_work = self.process_one(target)
                 except Exception:
-                    # MongoDB trouble while claiming. Back off, don't die.
-                    logger.exception("Outbox claim failed")
+                    logger.exception("Outbox processing failed for target=%s", target)
                     self.stop.wait(self.idle_seconds * 5)
 
-            if not did_work:
-                self.stop.wait(self.idle_seconds)
+                if not did_work:
+                    self.stop.wait(self.idle_seconds)
+
+        for target in self.targets:
+            thread = threading.Thread(
+                name=f"outbox-{target}",
+                target=target_loop,
+                args=(target,),
+                daemon=True,
+            )
+            thread.start()
+            threads.append(thread)
+
+        for thread in threads:
+            thread.join()
 
         logger.info("Outbox worker stopped.")
 

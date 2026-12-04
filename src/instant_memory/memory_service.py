@@ -143,8 +143,60 @@ def save_memories(memories: Iterable[MemorySchema | dict], **kwargs) -> dict:
 # ============================================================
 
 def list_reviews(user_id: str, limit: int = 50) -> list[dict]:
-    """Memories Jev was not confident enough to act on."""
+    """List unresolved review records for a user."""
     return get_engine().list_pending_reviews(user_id, limit=limit)
+
+
+def analyze_existing_memories(user_id: str) -> dict[str, int]:
+    """Scan one user's saved facts for merge repairs and unresolved conflicts."""
+    return get_engine().analyze_existing_memories(user_id)
+
+
+def next_due_review(user_id: str) -> dict | None:
+    """Return the next due review, respecting priority and queue cooldown."""
+    return get_engine().next_due_review(user_id)
+
+
+def seconds_until_next_review(user_id: str, *, maximum_seconds: float = 3600.0) -> float:
+    """Return how long the terminal can wait before checking the review queue."""
+    return get_engine().seconds_until_next_review(
+        user_id,
+        maximum_seconds=maximum_seconds,
+    )
+
+
+def mark_review_prompted(user_id: str, review_id: str):
+    """Record that this user's terminal review prompt was shown."""
+    return get_engine().mark_review_prompted(user_id, review_id)
+
+
+def expire_pending_review(user_id: str, review_id: str):
+    """Keep an unanswered review pending and schedule another prompt."""
+    return get_engine().expire_pending_review(user_id, review_id)
+
+
+def skip_pending_review(user_id: str, review_id: str):
+    """Defer a pending review for 24 hours."""
+    return get_engine().skip_pending_review(user_id, review_id)
+
+
+def defer_invalid_review_answer(user_id: str, review_id: str):
+    """Delay an invalid Other response, escalating repeat invalid responses."""
+    return get_engine().defer_invalid_review_answer(user_id, review_id)
+
+
+def record_memory_use(
+    user_id: str,
+    memory_id: str,
+    *,
+    event_id: str | None = None,
+) -> int:
+    """Record a memory retrieval for importance-based review prioritization."""
+    return get_engine().record_memory_use(
+        user_id,
+        memory_id,
+        event_id=event_id,
+    )
 
 
 def resolve_review(
@@ -153,14 +205,16 @@ def resolve_review(
     action: str,
     target_memory_id: str | None = None,
     resolved_by: str = "human",
+    corrected_memory_id: str | None = None,
 ) -> dict:
-    """Apply a final decision: new | duplicate | update | supersede."""
+    """Apply a user's decision to a pending conflict review."""
     return get_engine().resolve_review(
         user_id,
         review_id,
         action=action,
         target_memory_id=target_memory_id,
         resolved_by=resolved_by,
+        corrected_memory_id=corrected_memory_id,
     )
 
 
@@ -194,6 +248,30 @@ def reject_review(user_id: str, review_id: str, resolved_by: str = "human") -> d
     """Ignore Jev's suggestion and store the memory as independent."""
     return get_engine().resolve_review(
         user_id, review_id, action="new", resolved_by=resolved_by
+    )
+
+
+def list_memories(
+    user_id: str,
+    *,
+    limit: int = 100,
+) -> list[dict]:
+    """List visible memories, including non-current superseded history."""
+    return get_engine().list_memories(
+        user_id,
+        limit=limit,
+    )
+
+
+def recover_operation(operation_id: str, *, action: str = "resume"):
+    """Replay a journaled mutation or compensate it from its original snapshots."""
+    return get_engine().recover(operation_id, action=action)
+
+
+def recover_incomplete_operations(*, stale_after_seconds: int = 300) -> dict[str, int]:
+    """Recover stale operations; the worker also runs this during startup."""
+    return get_engine().recover_incomplete_operations(
+        stale_after_seconds=stale_after_seconds
     )
 
 

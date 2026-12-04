@@ -67,6 +67,8 @@ class SourceSchema(BaseModel):
     ] = "user"
 
     timestamp: datetime | None = None
+    timestamp_inferred: bool = False
+    reliability: float | None = Field(default=None, ge=0.0, le=1.0)
 
     source_type: Literal[
         "conversation",

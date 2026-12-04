@@ -1,0 +1,747 @@
+import json
+from types import SimpleNamespace
+import importlib
+
+import pytest
+
+from instant_memory.deduplication_engine import (
+    DeduplicationEngine,
+    MemoryCandidate,
+    _record,
+    normalize_relationship_predicate,
+)
+from instant_memory.save_mem import (
+    deduplicate_extracted_memories,
+    extract_memories,
+    save_memory,
+    _is_relevant_review_correction,
+    _prompt_due_reviews,
+)
+from instant_memory.schema import MemorySchema
+
+save_mem_module = importlib.import_module("instant_memory.save_mem")
+
+
+def memory(
+    memory_id: str,
+    content: str,
+    *,
+    category: str = "Employment",
+    subject: str = "User",
+    predicate: str = "WORKS_AT",
+    object_name: str = "Microsoft",
+    relationships: bool = True,
+    validity: dict | None = None,
+) -> MemorySchema:
+    data = {
+        "memory_id": memory_id,
+        "user_id": "test-user",
+        "memory_type": "personal",
+        "content": content,
+        "summary": content,
+        "category": category,
+        "entities": [
+            {"name": subject, "type": "Person"},
+            {"name": object_name, "type": "Organization"},
+        ],
+        "relationships": (
+            [{"subject": subject, "predicate": predicate, "object": object_name}]
+            if relationships else []
+        ),
+        "confidence": 0.9,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    }
+    if validity is not None:
+        data["validity"] = validity
+    return MemorySchema.model_validate(data)
+
+
+def decide(incoming: MemorySchema, existing: MemorySchema):
+    engine = object.__new__(DeduplicationEngine)
+    candidate = MemoryCandidate(_record(existing.model_dump(mode="python")), "unit-test")
+    evidence = engine._evaluate(incoming, [candidate])
+    return engine._decide(incoming, evidence), evidence
+
+
+def extracted(content: str, *, category: str = "Personal"):
+    return {
+        "memory_type": "personal",
+        "content": content,
+        "summary": content,
+        "category": category,
+        "relationships": [],
+    }
+
+
+def test_extraction_parses_json_array(monkeypatch):
+    payload = [extracted("The user likes Python.")]
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps(payload))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I like Python.")
+
+    assert len(result) == 1
+    assert result[0]["content"] == "The user likes Python."
+
+
+def test_extraction_accepts_json_code_fence(monkeypatch):
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(
+                content='```json\n[{"content":"Likes Python"}]\n```'
+            )
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    assert extract_memories("I like Python.")[0]["content"] == "Likes Python"
+
+
+def test_extraction_rejects_invalid_json(monkeypatch):
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content="not json")
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    with pytest.raises(json.JSONDecodeError):
+        extract_memories("I like Python.")
+
+
+def test_extraction_rejects_non_array_json(monkeypatch):
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content='{"content":"not an array"}')
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    with pytest.raises(ValueError, match="JSON array"):
+        extract_memories("I like Python.")
+
+
+def test_save_memory_uses_only_caller_supplied_source_reliability(monkeypatch):
+    extracted_document = {
+        **extracted("The user works at Contoso.", category="Employment"),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Contoso", "type": "Organization"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "WORKS_AT", "object": "Contoso"}
+        ],
+        "confidence": 0.9,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+        "source": {
+            "speaker": "user",
+            "timestamp": None,
+            "source_type": "conversation",
+            "reliability": 0.99,
+        },
+    }
+    monkeypatch.setattr(
+        "instant_memory.save_mem._start_background_sync",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "instant_memory.save_mem.extract_memories",
+        lambda _input: [extracted_document],
+    )
+    captured = []
+    monkeypatch.setattr(
+        "instant_memory.save_mem.save_memory_to_engine",
+        lambda document: captured.append(document) or {"status": "processed"},
+    )
+
+    save_memory(
+        "reliability-test",
+        "The user works at Contoso.",
+        source_reliability=0.72,
+    )
+
+    assert captured[0]["source"]["reliability"] == 0.72
+
+    captured.clear()
+    save_memory("reliability-test", "The user works at Contoso.")
+    assert captured[0]["source"]["reliability"] is None
+
+
+@pytest.mark.parametrize(
+    "invalid_score",
+    [-0.01, 1.01, float("nan"), True, 10**1000, "0.9"],
+)
+def test_save_memory_rejects_invalid_source_reliability(monkeypatch, invalid_score):
+    monkeypatch.setattr(
+        "instant_memory.save_mem._start_background_sync",
+        lambda: None,
+    )
+    with pytest.raises(ValueError, match="source_reliability"):
+        save_memory(
+            "reliability-test",
+            "The user works at Contoso.",
+            source_reliability=invalid_score,
+        )
+
+
+def test_in_message_dedup_removes_exact_and_fuzzy_duplicates():
+    docs = [
+        extracted("The user's name is Skinder."),
+        extracted("The user’s name is skinder."),
+        extracted("Skinder works at Microsoft.", category="Employment"),
+    ]
+
+    result = deduplicate_extracted_memories(docs)
+
+    assert len(result) == 2
+    assert result[0]["content"] == "The user's name is Skinder."
+
+
+def test_in_message_dedup_keeps_different_facts():
+    docs = [
+        extracted("The user works at Microsoft.", category="Employment"),
+        extracted("The user lives in Toronto.", category="Location"),
+    ]
+
+    assert len(deduplicate_extracted_memories(docs)) == 2
+
+
+def test_in_message_dedup_skips_empty_and_non_dictionary_items():
+    docs = [None, {}, extracted("   ")]
+
+    assert deduplicate_extracted_memories(docs) == []
+
+
+def test_review_correction_must_match_the_disputed_relationship():
+    review = {
+        "memory": {
+            "category": "Employment History",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Google",
+            }],
+        },
+        "existing_memory": {
+            "category": "Employment History",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Microsoft",
+            }],
+        },
+    }
+    valid = extracted("The user works at Amazon.", category="Employment")
+    valid["relationships"] = [{
+        "subject": "User",
+        "predicate": "WORKS_AT",
+        "object": "Amazon",
+    }]
+    unrelated = extracted("The user lives in New York.", category="Residence")
+    unrelated["relationships"] = [{
+        "subject": "User",
+        "predicate": "LIVES_IN",
+        "object": "New York",
+    }]
+
+    assert _is_relevant_review_correction([valid], review) == [valid]
+    assert _is_relevant_review_correction([unrelated], review) == []
+
+
+def test_review_prompt_shows_only_two_facts_and_option_one_selects_newer(
+    monkeypatch,
+    capsys,
+):
+    review = {
+        "review_id": "private-review-id",
+        "target_memory_id": "private-memory-id",
+        "memory": {"content": "The user works at Google."},
+        "existing_memory": {"content": "The user works at Microsoft."},
+    }
+    pending = iter((review, None))
+    actions = []
+
+    def get_next_review(user_id):
+        assert user_id == "terminal-user"
+        return next(pending)
+
+    def mark_prompted(user_id, review_id):
+        assert (user_id, review_id) == (
+            "terminal-user",
+            "private-review-id",
+        )
+
+    def read_choice(prompt):
+        assert prompt == "Choice [1/2/3/S]: "
+        return "1"
+
+    def resolve(*args, **kwargs):
+        actions.append((args, kwargs))
+
+    monkeypatch.setattr(
+        save_mem_module,
+        "next_due_review",
+        get_next_review,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "mark_review_prompted",
+        mark_prompted,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_timed_input",
+        read_choice,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "resolve_review",
+        resolve,
+    )
+
+    _prompt_due_reviews("terminal-user")
+
+    output = capsys.readouterr().out
+    flattened_output = " ".join(output.split())
+    assert "You previously said: The user works at Microsoft." in flattened_output
+    assert "Now you said: The user works at Google." in flattened_output
+    assert "1. The user works at Google." in output
+    assert "2. The user works at Microsoft." in output
+    assert "3. Other (enter the correct fact)" in output
+    assert "private-review-id" not in output
+    assert "private-memory-id" not in output
+    assert actions[0][1]["action"] == "accept_newer"
+
+
+def test_review_choice_timeout_keeps_review_pending(monkeypatch, capsys):
+    review = {
+        "review_id": "expired-review",
+        "memory": {"content": "The user works at Google."},
+        "existing_memory": {"content": "The user works at Microsoft."},
+    }
+    calls = []
+
+    def get_next_review(user_id):
+        assert user_id == "terminal-user"
+        return review if not calls else None
+
+    def expire_review(user_id, review_id):
+        calls.append((user_id, review_id))
+
+    monkeypatch.setattr(save_mem_module, "next_due_review", get_next_review)
+    monkeypatch.setattr(
+        save_mem_module,
+        "mark_review_prompted",
+        lambda user_id, review_id: (user_id, review_id),
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_timed_input",
+        lambda prompt: None if prompt.startswith("Choice") else "",
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "expire_pending_review",
+        expire_review,
+    )
+
+    _prompt_due_reviews("terminal-user")
+
+    output = capsys.readouterr().out
+    assert calls == [("terminal-user", "expired-review")]
+    assert "That choice expired. The question is still pending." in output
+
+
+def test_unrelated_other_answer_is_silently_deferred_without_saving(
+    monkeypatch,
+    capsys,
+):
+    review = {
+        "review_id": "private-review-id",
+        "target_memory_id": "private-memory-id",
+        "memory": {
+            "content": "The user works at Google.",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Google",
+            }],
+        },
+        "existing_memory": {
+            "content": "The user works at Microsoft.",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Microsoft",
+            }],
+        },
+    }
+    pending = iter((review, None))
+    answers = iter(("3", "I live in New York."))
+    deferred = []
+
+    def get_next_review(user_id):
+        assert user_id == "terminal-user"
+        return next(pending)
+
+    def mark_prompted(user_id, review_id):
+        assert (user_id, review_id) == (
+            "terminal-user",
+            "private-review-id",
+        )
+
+    def read_answer(prompt):
+        assert prompt
+        return next(answers)
+
+    def extract_wrong_topic(text):
+        assert text.startswith("Correction:")
+        return [{
+            "category": "Residence",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "LIVES_IN",
+                "object": "New York",
+            }],
+        }]
+
+    def defer_review(user_id, review_id):
+        deferred.append((user_id, review_id))
+
+    def fail_if_saved(*args):
+        if args:
+            pytest.fail("unrelated correction was saved")
+
+    monkeypatch.setattr(
+        save_mem_module,
+        "next_due_review",
+        get_next_review,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "mark_review_prompted",
+        mark_prompted,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_timed_input",
+        read_answer,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "extract_memories",
+        extract_wrong_topic,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "defer_invalid_review_answer",
+        defer_review,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_save_extracted_memories",
+        fail_if_saved,
+    )
+
+    _prompt_due_reviews("terminal-user")
+
+    output = capsys.readouterr().out
+    assert deferred == [("terminal-user", "private-review-id")]
+    assert "not saved" not in output
+    assert "private-review-id" not in output
+
+
+def test_relevant_other_answer_is_saved_and_closes_the_review(monkeypatch):
+    review = {
+        "review_id": "review-id",
+        "target_memory_id": "earlier-id",
+        "memory": {
+            "memory_id": "newer-id",
+            "content": "The user works at Google.",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Google",
+            }],
+        },
+        "existing_memory": {
+            "memory_id": "earlier-id",
+            "content": "The user works at Microsoft.",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Microsoft",
+            }],
+        },
+    }
+    correction = extracted(
+        "The user works at Amazon.",
+        category="Employment",
+    )
+    correction["relationships"] = [{
+        "subject": "User",
+        "predicate": "WORKS_AT",
+        "object": "Amazon",
+    }]
+    pending = iter((review, None))
+    answers = iter(("3", "I work at Amazon."))
+    saves = []
+    resolutions = []
+
+    def get_next_review(user_id):
+        assert user_id == "terminal-user"
+        return next(pending)
+
+    def mark_prompted(user_id, review_id):
+        assert (user_id, review_id) == ("terminal-user", "review-id")
+
+    def read_answer(prompt):
+        assert prompt
+        return next(answers)
+
+    def extract_correction(text):
+        assert text.startswith("Correction:")
+        return [correction]
+
+    def save_extracted(*args, **kwargs):
+        saves.append((args, kwargs))
+        return [{"result": {"memory_id": "corrected-id"}}]
+
+    def pending_reviews(user_id, **kwargs):
+        assert user_id == "terminal-user"
+        assert kwargs == {"limit": 500}
+        return [review]
+
+    def resolve(*args, **kwargs):
+        resolutions.append((args, kwargs))
+
+    monkeypatch.setattr(
+        save_mem_module,
+        "next_due_review",
+        get_next_review,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "mark_review_prompted",
+        mark_prompted,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_timed_input",
+        read_answer,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "extract_memories",
+        extract_correction,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_save_extracted_memories",
+        save_extracted,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "list_reviews",
+        pending_reviews,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "resolve_review",
+        resolve,
+    )
+
+    _prompt_due_reviews("terminal-user")
+
+    assert len(saves) == 1
+    assert saves[0][0][2] == [correction]
+    assert saves[0][1]["quiet"] is True
+    assert resolutions[0][1]["action"] == "neither_correct"
+    assert resolutions[0][1]["corrected_memory_id"] == "corrected-id"
+
+
+def test_exact_existing_memory_is_noop():
+    existing = memory("old", "The user works at Microsoft.")
+    incoming = memory("new", "The user works at Microsoft.")
+
+    decision, _ = decide(incoming, existing)
+
+    assert decision.operation == "duplicate"
+    assert decision.target_memory_id == "old"
+
+
+def test_reworded_team_membership_is_same_employment_fact():
+    existing = memory(
+        "old", "The user works at Micrsoft.", object_name="Micrsoft"
+    )
+    incoming = memory(
+        "new",
+        "The user is a member of the Microsoft team.",
+        category="Team Membership",
+        predicate="MEMBEROF",
+        object_name="Microsoft team",
+    )
+
+    decision, _ = decide(incoming, existing)
+
+    assert decision.operation == "duplicate"
+    assert decision.target_memory_id == "old"
+
+
+def test_relationship_predicate_aliases_are_normalized():
+    assert normalize_relationship_predicate("MEMBEROF") == "MEMBER_OF"
+    assert normalize_relationship_predicate("member of") == "MEMBER_OF"
+    assert normalize_relationship_predicate("works at") == "WORKS_AT"
+    assert normalize_relationship_predicate("employed by") == "WORKS_AT"
+
+
+def test_same_predicate_with_different_employer_is_conflict():
+    existing = memory(
+        "old", "The user works at Microsoft.", object_name="Microsoft"
+    )
+    incoming = memory(
+        "new", "The user works at Google.", object_name="Google"
+    )
+
+    decision, evidence = decide(incoming, existing)
+
+    assert evidence.records[0].contradiction is True
+    assert evidence.records[0].conflict_type == "potentially_single_valued"
+    assert decision.operation == "needs_review"
+    assert decision.target_memory_id == "old"
+
+
+def test_changed_name_is_supersede_not_duplicate_or_generic_conflict():
+    existing = memory(
+        "old",
+        "The user's name is Fasil.",
+        category="Personal Information",
+        predicate="HAS_NAME",
+        object_name="Fasil",
+    )
+    incoming = memory(
+        "new",
+        "The user's name is Skinder.",
+        category="Personal Information",
+        predicate="HAS_NAME",
+        object_name="Skinder",
+    )
+
+    decision, _ = decide(incoming, existing)
+
+    assert decision.operation == "supersede"
+    assert decision.target_memory_id == "old"
+
+
+def test_historical_name_does_not_conflict_with_new_current_name():
+    existing = memory(
+        "old",
+        "The user's name was Fasil.",
+        category="Personal Information",
+        predicate="HAS_NAME",
+        object_name="Fasil",
+        validity={"is_current": False},
+    )
+    incoming = memory(
+        "new",
+        "The user's name is Skinder.",
+        category="Personal Information",
+        predicate="HAS_NAME",
+        object_name="Skinder",
+    )
+
+    decision, evidence = decide(incoming, existing)
+
+    assert evidence.records[0].contradiction is False
+    assert decision.operation == "new"
+
+
+def test_same_subject_but_different_relationship_is_not_duplicate():
+    existing = memory(
+        "old",
+        "The user works at Microsoft.",
+        predicate="WORKS_AT",
+        object_name="Microsoft",
+    )
+    incoming = memory(
+        "new",
+        "The user uses Microsoft.",
+        predicate="USES",
+        object_name="Microsoft",
+    )
+
+    decision, evidence = decide(incoming, existing)
+
+    assert evidence.records[0].contradiction is False
+    assert decision.operation == "new"
+
+
+def test_same_relationship_to_different_subject_is_not_conflict():
+    existing = memory(
+        "old",
+        "The user works at Microsoft.",
+        subject="User",
+        predicate="WORKS_AT",
+        object_name="Microsoft",
+    )
+    incoming = memory(
+        "new",
+        "Alex works at Microsoft.",
+        subject="Alex",
+        predicate="WORKS_AT",
+        object_name="Microsoft",
+    )
+
+    decision, evidence = decide(incoming, existing)
+
+    assert evidence.records[0].contradiction is False
+    assert decision.operation == "new"
+
+
+def test_close_enrichment_is_classified_as_update():
+    existing = memory(
+        "old",
+        "The user is software developer.",
+        category="Personal",
+        relationships=False,
+    )
+    incoming = memory(
+        "new",
+        "The user is a software developer.",
+        category="Personal",
+        relationships=False,
+    )
+
+    decision, _ = decide(incoming, existing)
+
+    assert decision.operation == "update"
+    assert decision.target_memory_id == "old"
+
+
+def test_uncertain_similar_fact_is_sent_to_review():
+    existing = memory(
+        "old",
+        "The user is a software developer.",
+        category="Personal",
+        relationships=False,
+    )
+    incoming = memory(
+        "new",
+        "The user is a software developer for web applications.",
+        category="Personal",
+        relationships=False,
+    )
+
+    decision, _ = decide(incoming, existing)
+
+    assert decision.operation == "review"
+    assert decision.target_memory_id == "old"
