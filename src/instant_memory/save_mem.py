@@ -148,6 +148,12 @@ def _fingerprint(document: dict[str, Any]) -> str:
     timespan = document.get("timespan")
     if not isinstance(timespan, dict):
         timespan = {}
+    validity = document.get("validity")
+    if not isinstance(validity, dict):
+        validity = {}
+    entities = document.get("entities")
+    if not isinstance(entities, list):
+        entities = []
     relationships = document.get("relationships")
     if not isinstance(relationships, list):
         relationships = []
@@ -158,6 +164,19 @@ def _fingerprint(document: dict[str, Any]) -> str:
             "start": _normalise(str(timespan.get("start") or "")),
             "end": _normalise(str(timespan.get("end") or "")),
         },
+        "validity": {
+            "valid_from": _normalise(str(validity.get("valid_from") or "")),
+            "valid_until": _normalise(str(validity.get("valid_until") or "")),
+            "is_current": validity.get("is_current"),
+        },
+        "entities": sorted(
+            (
+                _normalise(str(item.get("name", ""))),
+                _normalise(str(item.get("type", ""))),
+            )
+            for item in entities
+            if isinstance(item, dict)
+        ),
         "relationships": sorted(
             (
                 _normalise(str(item.get("subject", ""))),
@@ -177,6 +196,9 @@ def _deduplication_context(document: dict[str, Any]) -> tuple[Any, ...]:
     timespan = document.get("timespan")
     if not isinstance(timespan, dict):
         timespan = {}
+    validity = document.get("validity")
+    if not isinstance(validity, dict):
+        validity = {}
     entities = document.get("entities")
     if not isinstance(entities, list):
         entities = []
@@ -194,6 +216,9 @@ def _deduplication_context(document: dict[str, Any]) -> tuple[Any, ...]:
         _normalise(str(document.get("category", ""))),
         _normalise(str(timespan.get("start") or "")),
         _normalise(str(timespan.get("end") or "")),
+        _normalise(str(validity.get("valid_from") or "")),
+        _normalise(str(validity.get("valid_until") or "")),
+        validity.get("is_current"),
         tuple(sorted(
             (
                 _normalise(str(item.get("name", ""))),
@@ -221,7 +246,7 @@ def deduplicate_extracted_memories(
     *,
     fuzzy_threshold: int = 92,
 ) -> list[Any]:
-    """Remove exact or nearly identical memories produced for one input."""
+    """Remove only facts with exact normalized text and matching context."""
     unique: list[Any] = []
     fingerprints: set[str] = set()
 
@@ -240,16 +265,22 @@ def deduplicate_extracted_memories(
             continue
 
         context = _deduplication_context(document)
-        if any(
-            _deduplication_context(existing) == context
-            and fuzz.token_set_ratio(
-                content,
-                _normalise(str(existing.get("content", ""))),
-            ) >= fuzzy_threshold
-            for existing in unique
-            if isinstance(existing, dict)
-            and _normalise(str(existing.get("content", "")))
-        ):
+        is_exact_duplicate = False
+        for existing in unique:
+            if not isinstance(existing, dict):
+                continue
+            existing_content = _normalise(str(existing.get("content", "")))
+            if not existing_content or _deduplication_context(existing) != context:
+                continue
+            if fuzz.token_set_ratio(content, existing_content) < fuzzy_threshold:
+                continue
+            if (
+                content == existing_content
+                and _fingerprint(existing) == fingerprint
+            ):
+                is_exact_duplicate = True
+                break
+        if is_exact_duplicate:
             continue
 
         fingerprints.add(fingerprint)

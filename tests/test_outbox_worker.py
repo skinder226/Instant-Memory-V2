@@ -1,4 +1,5 @@
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from instant_memory.outbox_worker import OutboxWorker
@@ -46,6 +47,41 @@ class _Outbox:
         return SimpleNamespace(matched_count=1)
 
 
+class _AtomicClaimOutbox(_Outbox):
+    def find_one_and_update(self, query, update, **_kwargs):
+        branches = query["$or"]
+        eligible = False
+        now = datetime.now(timezone.utc)
+        for branch in branches:
+            status_path, expected_status = next(
+                (key, value)
+                for key, value in branch.items()
+                if key.endswith(".status")
+            )
+            target = status_path.split(".")[0]
+            row_target = self.row.get(target, {})
+            if row_target.get("status") != expected_status:
+                continue
+            if expected_status == "pending":
+                eligible = row_target.get("next_attempt_at") is None or (
+                    row_target["next_attempt_at"] <= now
+                )
+            else:
+                eligible = row_target.get("locked_until") < now
+            if eligible:
+                break
+        if not eligible:
+            return None
+        for path, value in update["$set"].items():
+            _set_path(self.row, path, value)
+        for path, value in update.get("$inc", {}).items():
+            target, field = path.split(".")
+            self.row.setdefault(target, {})[field] = (
+                self.row[target].get(field, 0) + value
+            )
+        return deepcopy(self.row)
+
+
 class _MemoryStore:
     def __init__(self):
         self.updates = []
@@ -75,6 +111,39 @@ def test_claim_assigns_a_fresh_fencing_token():
         first["pinecone"]["claim_token"]
         != second["pinecone"]["claim_token"]
     )
+
+
+def test_workers_cannot_claim_the_same_live_lease_and_expired_lease_is_reclaimed():
+    outbox = _AtomicClaimOutbox({
+        "_id": "outbox-1",
+        "version": 3,
+        "memory_id": "memory-1",
+        "user_id": "user-1",
+        "updated_at": 1,
+        "pinecone": {
+            "status": "pending",
+            "attempts": 0,
+            "next_attempt_at": None,
+        },
+    })
+    first_worker = OutboxWorker(
+        SimpleNamespace(outbox=outbox),
+        lease_seconds=60,
+    )
+    second_worker = OutboxWorker(
+        SimpleNamespace(outbox=outbox),
+        lease_seconds=60,
+    )
+
+    first = first_worker._claim("pinecone")
+    assert second_worker._claim("pinecone") is None
+
+    outbox.row["pinecone"]["locked_until"] = datetime.now(timezone.utc) - timedelta(seconds=1)
+    reclaimed = second_worker._claim("pinecone")
+
+    assert reclaimed is not None
+    assert reclaimed["pinecone"]["claim_token"] != first["pinecone"]["claim_token"]
+    assert outbox.row["pinecone"]["attempts"] == 2
 
 
 def test_stale_worker_cannot_complete_or_mirror_sync_status():
@@ -173,3 +242,129 @@ def test_memory_sync_status_is_guarded_by_memory_revision():
         "memory_id": "memory-1",
         "revision": 5,
     }
+
+
+def test_retry_failure_updates_only_its_target_and_keeps_event_retryable():
+    outbox = _Outbox({
+        "_id": "outbox-1",
+        "version": 3,
+        "memory_id": "memory-1",
+        "user_id": "user-1",
+        "pinecone": {
+            "status": "processing",
+            "claim_token": "active-claim",
+            "attempts": 1,
+        },
+        "neo4j": {"status": "completed", "attempts": 1},
+    })
+    memories = _MemoryStore()
+    worker = OutboxWorker(
+        SimpleNamespace(outbox=outbox, memories=memories),
+        backoff_base=0,
+    )
+    row = deepcopy(outbox.row)
+
+    worker._fail("pinecone", row, RuntimeError("temporary outage"))
+
+    assert outbox.row["pinecone"]["status"] == "pending"
+    assert outbox.row["pinecone"]["error"] == "RuntimeError: temporary outage"
+    assert outbox.row["pinecone"]["next_attempt_at"] is not None
+    assert outbox.row["pinecone"]["claim_token"] is None
+    assert outbox.row["neo4j"]["status"] == "completed"
+    assert memories.updates
+
+
+def test_retry_limit_moves_only_failed_target_to_dead_letter():
+    outbox = _Outbox({
+        "_id": "outbox-1",
+        "version": 3,
+        "memory_id": "memory-1",
+        "user_id": "user-1",
+        "pinecone": {
+            "status": "processing",
+            "claim_token": "active-claim",
+            "attempts": 4,
+        },
+        "neo4j": {"status": "pending", "attempts": 0},
+    })
+    worker = OutboxWorker(
+        SimpleNamespace(outbox=outbox, memories=_MemoryStore()),
+        max_attempts=4,
+    )
+
+    worker._fail("pinecone", deepcopy(outbox.row), RuntimeError("permanent"))
+
+    assert outbox.row["pinecone"]["status"] == "failed"
+    assert outbox.row["pinecone"]["next_attempt_at"] is None
+    assert outbox.row["neo4j"]["status"] == "pending"
+
+
+def test_sync_rechecks_mongodb_after_a_concurrent_memory_update():
+    class _ChangingMemories:
+        def __init__(self):
+            self.reads = iter([
+                {"revision": 1, "status": "active", "content": "old"},
+                {"revision": 2, "status": "active", "content": "new"},
+                {"revision": 2, "status": "active", "content": "new"},
+            ])
+
+        def find_one(self, _query):
+            return next(self.reads)
+
+    synced_revisions = []
+    worker = OutboxWorker(
+        SimpleNamespace(memories=_ChangingMemories(), outbox=None),
+    )
+    worker._sync_pinecone = lambda _row, memory: synced_revisions.append(
+        memory["revision"]
+    )
+
+    worker._sync_until_current("pinecone", {
+        "user_id": "user-1",
+        "memory_id": "memory-1",
+        "operation": "upsert",
+    })
+
+    assert synced_revisions == [1, 2]
+
+
+def test_stale_delete_event_uses_current_active_mongodb_memory():
+    class _Pinecone(_MemoryStore):
+        def __init__(self):
+            super().__init__()
+            self.upserts = []
+            self.deletes = []
+
+        def upsert(self, *, vectors, namespace):
+            self.upserts.append((vectors, namespace))
+
+        def delete(self, *, ids, namespace):
+            self.deletes.append((ids, namespace))
+
+        def fetch(self, *, ids, namespace):
+            return {"vectors": {ids[0]: {}}}
+
+    pinecone = _Pinecone()
+    worker = OutboxWorker(
+        SimpleNamespace(memories=None, outbox=None),
+        pinecone_index=pinecone,
+        embed=lambda _text: [0.1],
+    )
+
+    worker._sync_pinecone(
+        {
+            "memory_id": "memory-1",
+            "user_id": "user-1",
+            "operation": "delete",
+        },
+        {
+            "memory_id": "memory-1",
+            "user_id": "user-1",
+            "status": "active",
+            "content": "Current MongoDB fact",
+            "summary": "Current MongoDB fact",
+        },
+    )
+
+    assert len(pinecone.upserts) == 1
+    assert pinecone.deletes == []

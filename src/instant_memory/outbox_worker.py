@@ -77,6 +77,7 @@ GRAPH_SCHEMA = [
     "CREATE CONSTRAINT entity_identity IF NOT EXISTS "
     "FOR (e:Entity) REQUIRE (e.user_id, e.key) IS UNIQUE",
 ]
+MAX_STALE_SYNC_RETRIES = 3
 
 # Remove the relationships this memory created. Must run BEFORE the
 # MENTIONS links are replaced, because it finds them through MENTIONS.
@@ -90,6 +91,8 @@ DELETE r
 
 Q_UPSERT_MEMORY = """
 MERGE (m:Memory {user_id: $user_id, memory_id: $memory_id})
+WITH m
+WHERE coalesce(m.revision, 0) <= $revision
 SET m.status = $status,
     m.memory_type = $memory_type,
     m.category = $category,
@@ -112,6 +115,7 @@ SET m.status = $status,
 WITH m
 OPTIONAL MATCH (m)-[old:MENTIONS]->(:Entity)
 DELETE old
+RETURN m.revision AS revision
 """
 
 Q_LINK_ENTITIES = """
@@ -373,11 +377,7 @@ class OutboxWorker:
         memory_id = row["memory_id"]
         namespace = row["user_id"]  # the engine queries this namespace
 
-        if (
-            row["operation"] == "delete"
-            or memory is None
-            or memory.get("status") != "active"
-        ):
+        if memory is None or memory.get("status") != "active":
             self._pinecone_delete(memory_id, namespace)
             return
 
@@ -569,8 +569,11 @@ class OutboxWorker:
             "memory_id": params["memory_id"],
         }
 
+        upserted = tx.run(Q_UPSERT_MEMORY, **params).single()
+        if upserted is None:
+            return
+
         tx.run(Q_REMOVE_RELATIONSHIPS, **scope).consume()
-        tx.run(Q_UPSERT_MEMORY, **params).consume()
 
         if params["entities"]:
             tx.run(
@@ -617,11 +620,7 @@ class OutboxWorker:
         user_id = row["user_id"]
         memory_id = row["memory_id"]
 
-        deleting = (
-            row["operation"] == "delete"
-            or memory is None
-            or memory.get("status") != "active"
-        )
+        deleting = memory is None or memory.get("status") != "active"
 
         if deleting:
             def work(tx):
@@ -642,6 +641,41 @@ class OutboxWorker:
     # Main loop
     # --------------------------------------------------------
 
+    @staticmethod
+    def _same_memory_revision(
+        left: dict | None,
+        right: dict | None,
+    ) -> bool:
+        if left is None or right is None:
+            return left is right
+        return all(
+            left.get(key) == right.get(key)
+            for key in ("revision", "status", "fingerprint", "content")
+        )
+
+    def _sync_until_current(self, target: str, row: dict) -> None:
+        memory = self.engine.memories.find_one({
+            "user_id": row["user_id"],
+            "memory_id": row["memory_id"],
+        })
+        for _ in range(MAX_STALE_SYNC_RETRIES):
+            row["memory_revision"] = memory.get("revision") if memory else None
+            if target == "pinecone":
+                self._sync_pinecone(row, memory)
+            else:
+                self._sync_neo4j(row, memory)
+            latest = self.engine.memories.find_one({
+                "user_id": row["user_id"],
+                "memory_id": row["memory_id"],
+            })
+            if self._same_memory_revision(memory, latest):
+                return
+            memory = latest
+        raise RuntimeError(
+            "MongoDB memory kept changing during synchronization; retrying "
+            "the outbox event"
+        )
+
     def process_one(self, target: str) -> bool:
         """Process one row for a target. False when nothing was eligible."""
         row = self._claim(target)
@@ -652,17 +686,7 @@ class OutboxWorker:
         started = time.monotonic()
 
         try:
-            memory = self.engine.memories.find_one({
-                "user_id": row["user_id"],
-                "memory_id": row["memory_id"],
-            })
-            if memory is not None:
-                row["memory_revision"] = memory.get("revision")
-
-            if target == "pinecone":
-                self._sync_pinecone(row, memory)
-            else:
-                self._sync_neo4j(row, memory)
+            self._sync_until_current(target, row)
 
         except Exception as exc:
             self._fail(target, row, exc)

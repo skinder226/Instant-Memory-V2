@@ -71,3 +71,45 @@ non-unique index when the stored keys are already unique. If legacy duplicate
 operation keys exist, startup stops with an explicit error rather than
 discarding operation history; back up the database and resolve those duplicate
 keys before restarting.
+
+# Mutation and synchronization reliability
+
+On MongoDB replica sets, sharded clusters (`mongos`), and load-balanced
+deployments, each mutation uses a MongoDB transaction for its memory changes,
+mutation journal, operation state, review resolution, and outbox writes.
+Transaction capability is checked from the server topology. Standalone MongoDB
+does not support transactions: writes then rely on the durable mutation
+journal and recovery process, so this fallback is recoverable but is **not**
+atomic. The outbox worker checks for stale operations at startup and replays
+or rolls back only when the current memory revisions still match the
+journaled state; newer or unrelated revisions are left untouched and reported
+as recovery conflicts. A rollback restores the original memory evidence while
+advancing its revision and recording the recovery operation, so secondary
+indexes can accept the rollback as a newer authoritative change.
+
+Batch extraction removes a memory only when its normalized content and
+structured context match an earlier item. Fuzzy text similarity can screen
+potential duplicates, but cannot independently discard a fact. Differences
+in polarity, numbers, entities, relationships, time spans, or validity keep
+both items for the durable deduplication engine to evaluate.
+
+Candidate retrieval is independently bounded for MongoDB, Pinecone, and
+Neo4j. Evidence for the same memory is combined across sources, exact
+fingerprint matches are prioritized, and the final candidate limit is applied
+after fusion and source balancing. Every source is scoped to the requested
+user; MongoDB remains authoritative.
+
+The outbox stores one row per user/memory with independent Pinecone and Neo4j
+states. Workers claim target work with an expiring lease, a claim token, and a
+row-version guard. Stale claims cannot complete or update MongoDB sync status;
+retries use backoff and each target can fail or recover independently.
+External synchronization is idempotent, reads MongoDB before writing, and
+checks again afterward to reconcile a concurrent memory update. Neo4j also
+rejects graph upserts older than its stored memory revision. The `GraphFactory`
+module has one authoritative implementation for graph-document construction.
+
+No destructive database migration is required for these behaviors. Existing
+mutation journals retain full before/after snapshots intentionally for
+recovery; review and outbox documents continue to reference memories by ID.
+Transaction guarantees require a MongoDB topology that supports transactions;
+standalone deployments use the documented journal-recovery fallback instead.

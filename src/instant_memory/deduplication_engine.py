@@ -23,7 +23,7 @@ from difflib import SequenceMatcher
 from typing import Any, Callable, Iterable, Mapping, Protocol
 
 import requests
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 from instant_memory.schema import MemorySchema
 
 logger = logging.getLogger("instant_memory.deduplication")
@@ -39,6 +39,10 @@ REVIEW_USAGE_THRESHOLD = 3
 
 def utc_now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def _session_kwargs(session: Any | None) -> dict[str, Any]:
+    return {"session": session} if session is not None else {}
 
 
 def _normalise(value: str) -> str:
@@ -1091,10 +1095,44 @@ class DeduplicationEngine:
         self.min_confidence = min_confidence
         self.strict_confidence = strict_confidence
         self.vector_min_score = vector_min_score
-        self.use_transactions = hasattr(getattr(mongo, "client", None), "start_session")
+        self.use_transactions = self._detect_transaction_support(mongo)
         self.sync_targets = {"pinecone": pinecone_index is not None, "neo4j": neo4j_driver is not None}
         self._jev_disabled = False
         self._ensure_indexes()
+
+    @staticmethod
+    def _detect_transaction_support(database: Any) -> bool:
+        client = getattr(database, "client", None)
+        if client is None or not callable(getattr(client, "start_session", None)):
+            return False
+        hello = client.admin.command("hello")
+        return bool(
+            hello.get("setName")
+            or hello.get("msg") == "isdbgrid"
+            or hello.get("serviceId")
+        )
+
+    def _run_transaction(self, callback: Callable[[Any | None], Any]) -> Any:
+        if not getattr(self, "use_transactions", False):
+            return callback(None)
+
+        client = self.database.client
+        try:
+            with client.start_session() as session:
+                return session.with_transaction(callback)
+        except OperationFailure as exc:
+            unsupported = (
+                "Transaction numbers are only allowed" in str(exc)
+                or "transactions are not supported" in str(exc).casefold()
+            )
+            if not unsupported:
+                raise
+            self.use_transactions = False
+            logger.warning(
+                "MongoDB transactions are unavailable; using journal-based "
+                "recovery for subsequent mutations."
+            )
+            return callback(None)
 
     def _ensure_indexes(self) -> None:
         for collection, keys in (
@@ -1206,10 +1244,16 @@ class DeduplicationEngine:
         self,
         operation_id: str,
         state: OperationState,
+        *,
+        session: Any | None = None,
         **fields: Any,
     ) -> None:
         now = utc_now()
-        operation = self.operations.find_one({"_id": operation_id})
+        session_options = _session_kwargs(session)
+        operation = self.operations.find_one(
+            {"_id": operation_id},
+            **session_options,
+        )
         history_entry = {"state": state.value, "at": now}
         if operation:
             current_state = OperationState(operation["state"])
@@ -1238,12 +1282,19 @@ class DeduplicationEngine:
         operation_filter: dict[str, Any] = {"_id": operation_id}
         if operation:
             operation_filter["state"] = operation["state"]
-        operation_result = self.operations.update_one(operation_filter, update)
+        operation_result = self.operations.update_one(
+            operation_filter,
+            update,
+            **session_options,
+        )
         if (
             operation
             and getattr(operation_result, "matched_count", 1) == 0
         ):
-            latest_operation = self.operations.find_one({"_id": operation_id})
+            latest_operation = self.operations.find_one(
+                {"_id": operation_id},
+                **session_options,
+            )
             if (
                 not latest_operation
                 or latest_operation.get("state") != state.value
@@ -1252,7 +1303,10 @@ class DeduplicationEngine:
                     f"Operation state changed concurrently: {operation_id}"
                 )
             operation = latest_operation
-        journal = self.journals.find_one({"operation_id": operation_id})
+        journal = self.journals.find_one(
+            {"operation_id": operation_id},
+            **session_options,
+        )
         if journal:
             journal_history = list(journal.get("state_history") or [])
             if not journal_history or journal_history[-1].get("state") != state.value:
@@ -1264,9 +1318,16 @@ class DeduplicationEngine:
                     "updated_at": now,
                     "state_history": journal_history,
                 }},
+                **session_options,
             )
 
-    def _finish_operation(self, operation_id: str, *, error: str | None = None) -> None:
+    def _finish_operation(
+        self,
+        operation_id: str,
+        *,
+        error: str | None = None,
+        session: Any | None = None,
+    ) -> None:
         state = (
             OperationState.RECOVERY_REQUIRED
             if error is not None
@@ -1275,6 +1336,7 @@ class DeduplicationEngine:
         self._set_operation_state(
             operation_id,
             state,
+            session=session,
             **({"error": error} if error is not None else {"completed_at": utc_now()}),
         )
         self.journals.update_one(
@@ -1285,6 +1347,7 @@ class DeduplicationEngine:
                 "error": error,
                 "completed_at": utc_now() if error is None else None,
             }},
+            **_session_kwargs(session),
         )
 
     def _find_candidates(self, memory: MemorySchema) -> tuple[list[MemoryCandidate], list[str]]:
@@ -1522,47 +1585,138 @@ class DeduplicationEngine:
             except Exception as exc:
                 errors.append(f"neo4j:{exc!r}")
 
-        source_priority = {
-            "fingerprint": 6,
-            "metadata": 5,
-            "relationship": 4,
-            "vector": 3,
-            "graph": 2,
-            "structural": 1,
+        source_backend = {
+            "fingerprint": "mongodb",
+            "metadata": "mongodb",
+            "relationship": "mongodb",
+            "structural": "mongodb",
+            "vector": "pinecone",
+            "graph": "neo4j",
         }
-        found: dict[str, MemoryCandidate] = {}
-        for source in (
-            "fingerprint",
-            "metadata",
-            "relationship",
-            "structural",
-            "vector",
-            "graph",
-        ):
-            for candidate in candidates_by_source.get(source, {}).values():
-                memory_id = candidate.memory.memory_id
-                current = found.get(memory_id)
-                if current is None:
-                    found[memory_id] = candidate
-                elif candidate.source == "fingerprint":
-                    found[memory_id] = candidate
-                elif candidate.source == "vector" and candidate.score >= 0.80:
-                    if current.source != "fingerprint":
-                        found[memory_id] = candidate
-                elif current.source == "vector" and current.score >= 0.80:
-                    continue
-                elif source_priority[candidate.source] > source_priority[current.source]:
-                    found[memory_id] = candidate
 
-        ranked = sorted(
-            found.values(),
-            key=lambda candidate: (
-                source_priority[candidate.source],
-                candidate.score,
+        def source_confidence(candidate: MemoryCandidate) -> float:
+            if candidate.source == "fingerprint":
+                return 1.0
+            if candidate.source == "metadata":
+                return 0.72
+            if candidate.source == "relationship":
+                return 0.78
+            if candidate.source == "structural":
+                return min(0.75, max(0.0, candidate.score))
+            if candidate.source == "vector":
+                return min(1.0, max(0.0, candidate.score))
+            if candidate.source == "graph":
+                return 0.55 + 0.20 * min(1.0, max(0.0, candidate.score))
+            return 0.0
+
+        evidence_by_memory: dict[str, list[MemoryCandidate]] = {}
+        for source_candidates in candidates_by_source.values():
+            for candidate in source_candidates.values():
+                evidence_by_memory.setdefault(
+                    candidate.memory.memory_id,
+                    [],
+                ).append(candidate)
+
+        fused: dict[str, MemoryCandidate] = {}
+        evidence_scores: dict[str, dict[str, float]] = {}
+        support_counts: dict[str, int] = {}
+        for memory_id, evidence in evidence_by_memory.items():
+            best_by_backend: dict[str, float] = {}
+            for candidate in evidence:
+                backend = source_backend[candidate.source]
+                best_by_backend[backend] = max(
+                    best_by_backend.get(backend, 0.0),
+                    source_confidence(candidate),
+                )
+            exact = any(candidate.source == "fingerprint" for candidate in evidence)
+            fusion_score = (
+                1.0
+                if exact
+                else 1.0 - math.prod(
+                    1.0 - score for score in best_by_backend.values()
+                )
+            )
+            primary = max(
+                evidence,
+                key=lambda candidate: (
+                    candidate.source == "fingerprint",
+                    source_confidence(candidate),
+                ),
+            )
+            fused[memory_id] = MemoryCandidate(
+                primary.memory,
+                primary.source,
+                primary.score,
+                {
+                    **dict(primary.metadata),
+                    "retrieval_sources": tuple(sorted(
+                        candidate.source for candidate in evidence
+                    )),
+                    "backend_evidence": dict(best_by_backend),
+                    "fusion_score": fusion_score,
+                },
+            )
+            evidence_scores[memory_id] = best_by_backend
+            support_counts[memory_id] = len(best_by_backend)
+
+        limit = self.candidate_limit
+        exact_matches = sorted(
+            (
+                candidate for candidate in fused.values()
+                if candidate.source == "fingerprint"
+            ),
+            key=lambda candidate: candidate.memory.memory_id,
+        )
+        selected: list[MemoryCandidate] = exact_matches[:limit]
+        selected_ids = {candidate.memory.memory_id for candidate in selected}
+
+        backend_candidates: dict[str, list[str]] = {}
+        for memory_id, backends in evidence_scores.items():
+            if fused[memory_id].source == "fingerprint":
+                continue
+            for backend in backends:
+                backend_candidates.setdefault(backend, []).append(memory_id)
+
+        for memory_ids in backend_candidates.values():
+            memory_ids.sort(
+                key=lambda memory_id: (
+                    float(fused[memory_id].metadata["fusion_score"]),
+                    support_counts[memory_id],
+                    max(evidence_scores[memory_id].values(), default=0.0),
+                ),
+                reverse=True,
+            )
+        backend_order = sorted(
+            backend_candidates,
+            key=lambda backend: (
+                float(fused[backend_candidates[backend][0]].metadata["fusion_score"])
+                if backend_candidates[backend]
+                else 0.0
             ),
             reverse=True,
         )
-        return ranked[: self.candidate_limit], errors
+        while len(selected) < limit:
+            added = False
+            for backend in backend_order:
+                next_id = next(
+                    (
+                        memory_id
+                        for memory_id in backend_candidates[backend]
+                        if memory_id not in selected_ids
+                    ),
+                    None,
+                )
+                if next_id is None:
+                    continue
+                selected.append(fused[next_id])
+                selected_ids.add(next_id)
+                added = True
+                if len(selected) == limit:
+                    break
+            if not added:
+                break
+
+        return selected, errors
 
     def _evaluate(self, incoming: MemorySchema, candidates: Iterable[MemoryCandidate]) -> EvidenceEvaluation:
         incoming_terms = _tokens(incoming.content + " " + incoming.summary)
@@ -2216,7 +2370,7 @@ class DeduplicationEngine:
             return replay_outcome(existing_operation)
         operation_id = str(uuid.uuid4())
         try:
-            self.operations.insert_one({
+            operation_document = {
                 "_id": operation_id,
                 "user_id": validated.user_id,
                 "idempotency_key": validated.memory_id,
@@ -2227,7 +2381,24 @@ class DeduplicationEngine:
                 }],
                 "created_at": utc_now(),
                 "updated_at": utc_now(),
-            })
+            }
+            def create_operation(session: Any | None) -> None:
+                session_options = _session_kwargs(session)
+                self.operations.insert_one(
+                    operation_document,
+                    **session_options,
+                )
+                self._set_operation_state(
+                    operation_id,
+                    OperationState.ANALYZING,
+                    **(
+                        {"session": session}
+                        if session is not None
+                        else {}
+                    ),
+                )
+
+            self._run_transaction(create_operation)
         except DuplicateKeyError:
             existing_operation = self.operations.find_one(operation_query)
             if existing_operation is None:
@@ -2235,7 +2406,6 @@ class DeduplicationEngine:
             return replay_outcome(existing_operation)
         try:
             self._resolve_pending_from_exact_fact(validated)
-            self._set_operation_state(operation_id, OperationState.ANALYZING)
             candidates, errors = self._find_candidates(validated)
             evaluation = self._evaluate(validated, candidates)
             decision = self._decide(validated, evaluation)
@@ -2429,7 +2599,123 @@ class DeduplicationEngine:
                     else {}
                 ),
             )
-            result = self._apply(validated, save_decision, operation_id)
+            def commit_mutation(session: Any | None) -> dict[str, Any]:
+                session_options = _session_kwargs(session)
+                if session is None:
+                    result = self._apply(
+                        validated,
+                        save_decision,
+                        operation_id,
+                    )
+                else:
+                    result = self._apply(
+                        validated,
+                        save_decision,
+                        operation_id,
+                        session=session,
+                    )
+                if needs_manual_review:
+                    created_at = utc_now()
+                    review_record = {
+                        "user_id": validated.user_id,
+                        "memory_id": validated.memory_id,
+                        "existing_memory_id": decision.target_memory_id,
+                    }
+                    self.reviews.insert_one({
+                        "review_id": operation_id,
+                        "user_id": validated.user_id,
+                        "memory_id": validated.memory_id,
+                        "status": "pending",
+                        "decision": resolution_action,
+                        "target_memory_id": decision.target_memory_id,
+                        "existing_memory_id": decision.target_memory_id,
+                        "candidate_memory_ids": [
+                            candidate.memory.memory_id
+                            for candidate in candidates
+                        ],
+                        "suggested_action": None,
+                        "explanation": (
+                            resolution_note or decision.explanation
+                        ),
+                        "confidence": decision.confidence,
+                        "jev_confidence": jev_confidence,
+                        "conflict_resolution": conflict_resolution,
+                        "created_at": created_at,
+                        "next_prompt_at": self._initial_review_due_at(
+                            validated.user_id,
+                            review_record,
+                            created_at,
+                            session=session,
+                        ),
+                    }, **session_options)
+                    result["review_id"] = operation_id
+                elif automatic_review_resolution:
+                    resolved_at = utc_now()
+                    self.reviews.insert_one({
+                        "review_id": operation_id,
+                        "user_id": validated.user_id,
+                        "memory_id": validated.memory_id,
+                        "status": "resolved",
+                        "decision": Operation.KEEP_BOTH.value,
+                        "target_memory_id": decision.target_memory_id,
+                        "existing_memory_id": decision.target_memory_id,
+                        "suggested_action": Operation.KEEP_BOTH.value,
+                        "action": Operation.KEEP_BOTH.value,
+                        "resolved_by": "automatic_conservative",
+                        "explanation": conflict_resolution["explanation"],
+                        "confidence": decision.confidence,
+                        "jev_confidence": jev_confidence,
+                        "conflict_resolution": conflict_resolution,
+                        "created_at": resolved_at,
+                        "resolved_at": resolved_at,
+                    }, **session_options)
+                result["action"] = resolution_action
+                if conflict_resolution:
+                    result["conflict_resolution"] = conflict_resolution
+                self.operations.update_one(
+                    {"_id": operation_id},
+                    {"$set": {
+                        "result": result,
+                        **(
+                            {"conflict_resolution": conflict_resolution}
+                            if conflict_resolution
+                            else {}
+                        ),
+                    }},
+                    **session_options,
+                )
+                if save_decision.operation in {
+                    Operation.NO_OP.value,
+                    Operation.REVIEW.value,
+                    Operation.CONFLICT.value,
+                }:
+                    if session is None:
+                        self._finish_operation(operation_id)
+                    else:
+                        self._finish_operation(
+                            operation_id,
+                            session=session,
+                        )
+                else:
+                    if session is None:
+                        self._set_operation_state(
+                            operation_id,
+                            OperationState.SYNC_PENDING,
+                        )
+                        self._complete_if_synchronized(operation_id)
+                    else:
+                        self._set_operation_state(
+                            operation_id,
+                            OperationState.SYNC_PENDING,
+                            session=session,
+                        )
+                        self._complete_if_synchronized(
+                            operation_id,
+                            session=session,
+                        )
+                return result
+
+            result = self._run_transaction(commit_mutation)
             if (
                 _is_explicit_correction(validated.content)
                 or validated.metadata.get("explicit_correction") is True
@@ -2438,83 +2724,6 @@ class DeduplicationEngine:
                     validated.user_id,
                     decision.target_memory_id,
                 )
-            if needs_manual_review:
-                created_at = utc_now()
-                review_record = {
-                    "user_id": validated.user_id,
-                    "memory_id": validated.memory_id,
-                    "existing_memory_id": decision.target_memory_id,
-                }
-                self.reviews.insert_one({
-                    "review_id": operation_id,
-                    "user_id": validated.user_id,
-                    "memory_id": validated.memory_id,
-                    "status": "pending",
-                    "decision": resolution_action,
-                    "target_memory_id": decision.target_memory_id,
-                    "existing_memory_id": decision.target_memory_id,
-                    "candidate_memory_ids": [
-                        candidate.memory.memory_id
-                        for candidate in candidates
-                    ],
-                    "suggested_action": None,
-                    "explanation": (
-                        resolution_note or decision.explanation
-                    ),
-                    "confidence": decision.confidence,
-                    "jev_confidence": jev_confidence,
-                    "conflict_resolution": conflict_resolution,
-                    "created_at": created_at,
-                    "next_prompt_at": self._initial_review_due_at(
-                        validated.user_id,
-                        review_record,
-                        created_at,
-                    ),
-                })
-                result["review_id"] = operation_id
-            elif automatic_review_resolution:
-                resolved_at = utc_now()
-                self.reviews.insert_one({
-                    "review_id": operation_id,
-                    "user_id": validated.user_id,
-                    "memory_id": validated.memory_id,
-                    "status": "resolved",
-                    "decision": Operation.KEEP_BOTH.value,
-                    "target_memory_id": decision.target_memory_id,
-                    "existing_memory_id": decision.target_memory_id,
-                    "suggested_action": Operation.KEEP_BOTH.value,
-                    "action": Operation.KEEP_BOTH.value,
-                    "resolved_by": "automatic_conservative",
-                    "explanation": conflict_resolution["explanation"],
-                    "confidence": decision.confidence,
-                    "jev_confidence": jev_confidence,
-                    "conflict_resolution": conflict_resolution,
-                    "created_at": resolved_at,
-                    "resolved_at": resolved_at,
-                })
-            result["action"] = resolution_action
-            if conflict_resolution:
-                result["conflict_resolution"] = conflict_resolution
-            self.operations.update_one(
-                {"_id": operation_id},
-                {"$set": {
-                    "result": result,
-                    **(
-                        {"conflict_resolution": conflict_resolution}
-                        if conflict_resolution
-                        else {}
-                    ),
-                }},
-            )
-            if save_decision.operation in {
-                Operation.NO_OP.value,
-                Operation.REVIEW.value,
-                Operation.CONFLICT.value,
-            }:
-                self._finish_operation(operation_id)
-            else:
-                self._set_operation_state(operation_id, OperationState.SYNC_PENDING)
-                self._complete_if_synchronized(operation_id)
 
             return {
                 "status": "processed",
@@ -2526,11 +2735,23 @@ class DeduplicationEngine:
             self._finish_operation(operation_id, error=repr(exc))
             raise
 
-    def _complete_if_synchronized(self, operation_id: str) -> bool:
-        operation = self.operations.find_one({"_id": operation_id})
+    def _complete_if_synchronized(
+        self,
+        operation_id: str,
+        *,
+        session: Any | None = None,
+    ) -> bool:
+        session_options = _session_kwargs(session)
+        operation = self.operations.find_one(
+            {"_id": operation_id},
+            **session_options,
+        )
         if operation and operation.get("state") == OperationState.RESTORED.value:
             return True
-        rows = list(self.outbox.find({"operation_id": operation_id}))
+        rows = list(self.outbox.find(
+            {"operation_id": operation_id},
+            **session_options,
+        ))
         if not rows:
             return False
         enabled_targets = [
@@ -2542,7 +2763,7 @@ class DeduplicationEngine:
             for target in enabled_targets
         ):
             return False
-        self._finish_operation(operation_id)
+        self._finish_operation(operation_id, session=session)
         return True
 
     @staticmethod
@@ -2818,6 +3039,7 @@ class DeduplicationEngine:
         operation_id: str,
         *,
         operation: str = "upsert",
+        session: Any | None = None,
     ) -> None:
         now = utc_now()
         self.outbox.update_one(
@@ -2844,19 +3066,31 @@ class DeduplicationEngine:
                 "$inc": {"version": 1},
             },
             upsert=True,
+            **_session_kwargs(session),
         )
 
     def _set_journal_desired_state(
         self,
         operation_id: str,
         documents: Iterable[Mapping[str, Any]],
+        *,
+        session: Any | None = None,
     ) -> None:
         self.journals.update_one(
             {"operation_id": operation_id},
             {"$set": {"desired_documents": [dict(document) for document in documents]}},
+            **_session_kwargs(session),
         )
 
-    def _apply(self, incoming: MemorySchema, decision: DeduplicationDecision, operation_id: str) -> dict[str, Any]:
+    def _apply(
+        self,
+        incoming: MemorySchema,
+        decision: DeduplicationDecision,
+        operation_id: str,
+        *,
+        session: Any | None = None,
+    ) -> dict[str, Any]:
+        session_options = _session_kwargs(session)
         document = incoming.model_dump(mode="python")
         for relationship in document.get("relationships", []):
             if isinstance(relationship, dict):
@@ -2900,13 +3134,19 @@ class DeduplicationEngine:
         document["provenance_history"] = [source_snapshot]
         originals: list[Mapping[str, Any]] = []
         if decision.target_memory_id:
-            target = self.memories.find_one({"user_id": incoming.user_id, "memory_id": decision.target_memory_id})
+            target = self.memories.find_one(
+                {
+                    "user_id": incoming.user_id,
+                    "memory_id": decision.target_memory_id,
+                },
+                **session_options,
+            )
             if target:
                 originals.append(dict(target))
         existing_incoming = self.memories.find_one({
             "user_id": incoming.user_id,
             "memory_id": incoming.memory_id,
-        })
+        }, **session_options)
         if (
             decision.operation == Operation.SUPERSEDE.value
             and existing_incoming
@@ -2954,7 +3194,10 @@ class DeduplicationEngine:
             "error": None,
             "completed_at": None,
             "state_history": list(
-                (self.operations.find_one({"_id": operation_id}) or {}).get(
+                (self.operations.find_one(
+                    {"_id": operation_id},
+                    **session_options,
+                ) or {}).get(
                     "state_history", []
                 )
             ),
@@ -2977,8 +3220,12 @@ class DeduplicationEngine:
                 else []
             ),
         })
-        self.journals.insert_one(journal_document)
-        self._set_operation_state(operation_id, OperationState.PREPARED)
+        self.journals.insert_one(journal_document, **session_options)
+        self._set_operation_state(
+            operation_id,
+            OperationState.PREPARED,
+            session=session,
+        )
         if decision.operation == Operation.NO_OP.value:
             return {"action": decision.operation, "target_memory_id": decision.target_memory_id, "decision_id": decision.decision_id}
         if decision.operation in {
@@ -2996,14 +3243,18 @@ class DeduplicationEngine:
                 "explanation": decision.explanation,
                 "suggested_action": "new",
                 "created_at": utc_now(),
-            })
+            }, **session_options)
             return {
                 "action": "review",
                 "review_id": operation_id,
                 "decision": decision.operation,
                 "target_memory_id": decision.target_memory_id,
             }
-        self._set_operation_state(operation_id, OperationState.COMMITTING)
+        self._set_operation_state(
+            operation_id,
+            OperationState.COMMITTING,
+            session=session,
+        )
         if decision.operation == Operation.SUPERSEDE.value and originals:
             previous = originals[0]
             old_id = str(previous["memory_id"])
@@ -3043,7 +3294,9 @@ class DeduplicationEngine:
                 },
             })
             self._set_journal_desired_state(
-                operation_id, (previous_after, document)
+                operation_id,
+                (previous_after, document),
+                session=session,
             )
             self.memories.update_one(
                 {"user_id": incoming.user_id, "memory_id": old_id},
@@ -3062,6 +3315,7 @@ class DeduplicationEngine:
                         "sync_status.neo4j.error": None,
                     }
                 },
+                **session_options,
             )
             if existing_incoming:
                 self.memories.replace_one(
@@ -3070,11 +3324,22 @@ class DeduplicationEngine:
                         "memory_id": incoming.memory_id,
                     },
                     document,
+                    **session_options,
                 )
             else:
-                self.memories.insert_one(document)
-            self._queue_sync(incoming.user_id, old_id, operation_id)
-            self._queue_sync(incoming.user_id, incoming.memory_id, operation_id)
+                self.memories.insert_one(document, **session_options)
+            self._queue_sync(
+                incoming.user_id,
+                old_id,
+                operation_id,
+                session=session,
+            )
+            self._queue_sync(
+                incoming.user_id,
+                incoming.memory_id,
+                operation_id,
+                session=session,
+            )
             return {
                 "action": decision.operation,
                 "memory_id": incoming.memory_id,
@@ -3115,18 +3380,24 @@ class DeduplicationEngine:
                     "neo4j": {"status": "pending", "error": None},
                 },
             })
-            self._set_journal_desired_state(operation_id, (rejected,))
+            self._set_journal_desired_state(
+                operation_id,
+                (rejected,),
+                session=session,
+            )
             self.memories.replace_one(
                 {
                     "user_id": incoming.user_id,
                     "memory_id": decision.target_memory_id,
                 },
                 rejected,
+                **session_options,
             )
             self._queue_sync(
                 incoming.user_id,
                 str(decision.target_memory_id),
                 operation_id,
+                session=session,
             )
             return {
                 "action": decision.operation,
@@ -3314,14 +3585,34 @@ class DeduplicationEngine:
                 "recorded_at": utc_now(),
             }
             document["metadata"] = metadata
-            self._set_journal_desired_state(operation_id, (document,))
-            self.memories.replace_one({"user_id": incoming.user_id, "memory_id": decision.target_memory_id}, document)
+            self._set_journal_desired_state(
+                operation_id,
+                (document,),
+                session=session,
+            )
+            self.memories.replace_one(
+                {
+                    "user_id": incoming.user_id,
+                    "memory_id": decision.target_memory_id,
+                },
+                document,
+                **session_options,
+            )
             outbox_memory_id = decision.target_memory_id
         else:
-            self._set_journal_desired_state(operation_id, (document,))
-            self.memories.insert_one(document)
+            self._set_journal_desired_state(
+                operation_id,
+                (document,),
+                session=session,
+            )
+            self.memories.insert_one(document, **session_options)
             outbox_memory_id = incoming.memory_id
-        self._queue_sync(incoming.user_id, outbox_memory_id, operation_id)
+        self._queue_sync(
+            incoming.user_id,
+            outbox_memory_id,
+            operation_id,
+            session=session,
+        )
         return {"action": decision.operation, "memory_id": incoming.memory_id, "target_memory_id": decision.target_memory_id, "decision_id": decision.decision_id}
 
     def list_pending_reviews(self, user_id: str, limit: int = 50) -> list[dict[str, Any]]:
@@ -3333,6 +3624,7 @@ class DeduplicationEngine:
         review: Mapping[str, Any],
         *,
         existing: bool = False,
+        session: Any | None = None,
     ) -> Mapping[str, Any] | None:
         memory_field = "existing_memory" if existing else "memory"
         id_field = "existing_memory_id" if existing else "memory_id"
@@ -3350,7 +3642,7 @@ class DeduplicationEngine:
             document = self.memories.find_one({
                 "user_id": review.get("user_id"),
                 "memory_id": memory_id,
-            })
+            }, **_session_kwargs(session))
             if document is not None:
                 return document
         return snapshot if isinstance(snapshot, Mapping) else None
@@ -3476,7 +3768,13 @@ class DeduplicationEngine:
         })
         return self._memory_use_count(user_id, memory_id)
 
-    def _memory_use_count(self, user_id: str, memory_id: str) -> int:
+    def _memory_use_count(
+        self,
+        user_id: str,
+        memory_id: str,
+        *,
+        session: Any | None = None,
+    ) -> int:
         cutoff = utc_now() - REVIEW_USAGE_WINDOW
         return sum(
             1
@@ -3484,14 +3782,23 @@ class DeduplicationEngine:
                 "user_id": user_id,
                 "memory_id": memory_id,
                 "occurred_at": {"$gte": cutoff},
-            })
+            }, **_session_kwargs(session))
         )
 
-    def _review_is_priority(self, review: Mapping[str, Any]) -> bool:
+    def _review_is_priority(
+        self,
+        review: Mapping[str, Any],
+        *,
+        session: Any | None = None,
+    ) -> bool:
         facts = [
             fact for fact in (
-                self._review_memory_document(review),
-                self._review_memory_document(review, existing=True),
+                self._review_memory_document(review, session=session),
+                self._review_memory_document(
+                    review,
+                    existing=True,
+                    session=session,
+                ),
             )
             if fact
         ]
@@ -3507,6 +3814,7 @@ class DeduplicationEngine:
                 and self._memory_use_count(
                     str(review.get("user_id", "")),
                     memory_id,
+                    session=session,
                 ) >= REVIEW_USAGE_THRESHOLD
             ):
                 return True
@@ -3517,12 +3825,17 @@ class DeduplicationEngine:
         user_id: str,
         review: Mapping[str, Any],
         created_at: datetime,
+        *,
+        session: Any | None = None,
     ) -> datetime:
         candidate = dict(review)
         candidate["user_id"] = user_id
-        if self._review_is_priority(candidate):
+        if self._review_is_priority(candidate, session=session):
             return created_at
-        schedule = self.review_schedule.find_one({"user_id": user_id}) or {}
+        schedule = self.review_schedule.find_one(
+            {"user_id": user_id},
+            **_session_kwargs(session),
+        ) or {}
         last_prompted = schedule.get("last_prompted_at")
         if isinstance(last_prompted, str):
             try:
@@ -4296,14 +4609,49 @@ class DeduplicationEngine:
         memory: MemorySchema,
         action: str,
         target_memory_id: str | None,
+        *,
+        session: Any | None = None,
+        review_resolution: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        existing_operation = self.operations.find_one({
+        operation_query = {
             "user_id": user_id,
             "idempotency_key": f"review:{review_id}",
-        })
+        }
+        session_options = _session_kwargs(session)
+        existing_operation = self.operations.find_one(
+            operation_query,
+            **session_options,
+        )
         if existing_operation:
             if existing_operation.get("state") == OperationState.COMPLETED.value:
-                return existing_operation.get("result") or {}
+                operation_result = existing_operation.get("result") or {}
+                if review_resolution:
+                    def mark_resolved(active_session: Any | None) -> None:
+                        self.reviews.update_one(
+                            {
+                                "review_id": review_id,
+                                "user_id": user_id,
+                                "status": "pending",
+                            },
+                            {"$set": {
+                                **dict(review_resolution),
+                                "status": "resolved",
+                                "resolved_at": utc_now(),
+                                "resolution_result": operation_result,
+                            }},
+                            **_session_kwargs(active_session),
+                        )
+
+                    if session is None:
+                        self._run_transaction(mark_resolved)
+                    else:
+                        mark_resolved(session)
+                return operation_result
+            if session is not None:
+                raise RuntimeError(
+                    "A pending review operation must be recovered before "
+                    "resolving it inside another transaction."
+                )
             recovered = self.recover(existing_operation["_id"], action="resume")
             return {
                 "status": "recovering",
@@ -4314,17 +4662,30 @@ class DeduplicationEngine:
 
         operation_id = str(uuid.uuid4())
         now = utc_now()
-        self.operations.insert_one({
-            "_id": operation_id,
-            "user_id": user_id,
-            "idempotency_key": f"review:{review_id}",
-            "state": OperationState.RECEIVED.value,
-            "state_history": [{"state": OperationState.RECEIVED.value, "at": now}],
-            "created_at": now,
-            "updated_at": now,
-        })
-        try:
-            self._set_operation_state(operation_id, OperationState.ANALYZING)
+
+        def commit_review(active_session: Any | None) -> dict[str, Any]:
+            active_options = _session_kwargs(active_session)
+            self.operations.insert_one({
+                "_id": operation_id,
+                "user_id": user_id,
+                "idempotency_key": f"review:{review_id}",
+                "state": OperationState.RECEIVED.value,
+                "state_history": [{
+                    "state": OperationState.RECEIVED.value,
+                    "at": now,
+                }],
+                "created_at": now,
+                "updated_at": now,
+            }, **active_options)
+            self._set_operation_state(
+                operation_id,
+                OperationState.ANALYZING,
+                **(
+                    {"session": active_session}
+                    if active_session is not None
+                    else {}
+                ),
+            )
             decision = DeduplicationDecision(
                 decision_id=str(uuid.uuid4()),
                 user_id=user_id,
@@ -4346,23 +4707,102 @@ class DeduplicationEngine:
                 operation_id,
                 OperationState.DECIDED,
                 decision=asdict(decision),
+                **(
+                    {"session": active_session}
+                    if active_session is not None
+                    else {}
+                ),
             )
-            result = self._apply(memory, decision, operation_id)
+            result = self._apply(
+                memory,
+                decision,
+                operation_id,
+                **(
+                    {"session": active_session}
+                    if active_session is not None
+                    else {}
+                ),
+            )
             self.operations.update_one(
-                {"_id": operation_id}, {"$set": {"result": result}}
+                {"_id": operation_id},
+                {"$set": {"result": result}},
+                **active_options,
             )
             if action == Operation.NO_OP.value:
-                self._finish_operation(operation_id)
+                self._finish_operation(
+                    operation_id,
+                    **(
+                        {"session": active_session}
+                        if active_session is not None
+                        else {}
+                    ),
+                )
             else:
-                self._set_operation_state(operation_id, OperationState.SYNC_PENDING)
-                self._complete_if_synchronized(operation_id)
+                self._set_operation_state(
+                    operation_id,
+                    OperationState.SYNC_PENDING,
+                    **(
+                        {"session": active_session}
+                        if active_session is not None
+                        else {}
+                    ),
+                )
+                self._complete_if_synchronized(
+                    operation_id,
+                    **(
+                        {"session": active_session}
+                        if active_session is not None
+                        else {}
+                    ),
+                )
+            if review_resolution:
+                updated = self.reviews.update_one(
+                    {
+                        "review_id": review_id,
+                        "user_id": user_id,
+                        "status": "pending",
+                    },
+                    {"$set": {
+                        **dict(review_resolution),
+                        "status": "resolved",
+                        "resolved_at": utc_now(),
+                        "resolution_result": result,
+                    }},
+                    **active_options,
+                )
+                if getattr(updated, "matched_count", 1) == 0:
+                    raise ValueError(
+                        "The review was resolved by another request."
+                    )
             return {
                 "status": "processed",
                 "result": result,
                 "operation_id": operation_id,
             }
+
+        try:
+            if session is None:
+                return self._run_transaction(commit_review)
+            return commit_review(session)
+        except DuplicateKeyError:
+            if session is not None:
+                raise
+            existing_operation = self.operations.find_one(operation_query)
+            if existing_operation is None:
+                raise
+            if existing_operation.get("state") == OperationState.COMPLETED.value:
+                return existing_operation.get("result") or {}
+            recovered = self.recover(existing_operation["_id"], action="resume")
+            return {
+                "status": "recovering",
+                "operation_id": existing_operation["_id"],
+                "recovered": recovered.recovered,
+                "reason": recovered.reason,
+            }
         except Exception as exc:
-            self._finish_operation(operation_id, error=repr(exc))
+            operation = self.operations.find_one({"_id": operation_id})
+            if operation is not None:
+                self._finish_operation(operation_id, error=repr(exc))
             raise
 
     def _resolve_review_neither(
@@ -4382,47 +4822,60 @@ class DeduplicationEngine:
             )
             if memory_id
         ))
-        results = []
-        for memory_id in memory_ids:
-            current = self.memories.find_one({
-                "user_id": user_id,
-                "memory_id": memory_id,
-            })
-            if current is None or (
-                (current.get("validity") or {}).get("is_current") is False
-            ):
-                continue
-            results.append(self._commit_review_decision(
-                user_id,
-                f"{review['review_id']}:neither:{memory_id}",
-                proposed,
-                Operation.REJECT_CANDIDATE.value,
-                str(memory_id),
-            ))
-        result = {
-            "status": "resolved",
-            "action": "neither_correct",
-            "corrected_memory_id": corrected_memory_id,
-            "deactivated_memory_ids": memory_ids,
-            "mutations": results,
-        }
-        now = utc_now()
-        self.reviews.update_one(
-            {
-                "review_id": review["review_id"],
-                "user_id": user_id,
-                "status": "pending",
-            },
-            {"$set": {
+
+        def resolve_all(session: Any | None) -> dict[str, Any]:
+            session_options = _session_kwargs(session)
+            results = []
+            changed_memory_ids = []
+            for memory_id in memory_ids:
+                current = self.memories.find_one(
+                    {
+                        "user_id": user_id,
+                        "memory_id": memory_id,
+                    },
+                    **session_options,
+                )
+                if current is None or (
+                    (current.get("validity") or {}).get("is_current") is False
+                ):
+                    continue
+                results.append(self._commit_review_decision(
+                    user_id,
+                    f"{review['review_id']}:neither:{memory_id}",
+                    proposed,
+                    Operation.REJECT_CANDIDATE.value,
+                    str(memory_id),
+                    session=session,
+                ))
+                changed_memory_ids.append(str(memory_id))
+            result = {
                 "status": "resolved",
-                "resolved_by": resolved_by,
                 "action": "neither_correct",
                 "corrected_memory_id": corrected_memory_id,
-                "resolved_at": now,
-                "resolution_result": result,
-            }},
-        )
-        return result
+                "deactivated_memory_ids": changed_memory_ids,
+                "mutations": results,
+            }
+            updated = self.reviews.update_one(
+                {
+                    "review_id": review["review_id"],
+                    "user_id": user_id,
+                    "status": "pending",
+                },
+                {"$set": {
+                    "status": "resolved",
+                    "resolved_by": resolved_by,
+                    "action": "neither_correct",
+                    "corrected_memory_id": corrected_memory_id,
+                    "resolved_at": utc_now(),
+                    "resolution_result": result,
+                }},
+                **session_options,
+            )
+            if getattr(updated, "matched_count", 1) == 0:
+                raise ValueError("The review was resolved by another request.")
+            return result
+
+        return self._run_transaction(resolve_all)
 
     def resolve_review(
         self,
@@ -4468,17 +4921,28 @@ class DeduplicationEngine:
                     or self._review_memory_schema(review).memory_id
                 ),
             }
-            self.reviews.update_one(
-                {"review_id": review_id, "user_id": user_id, "status": "pending"},
-                {"$set": {
-                    "status": "resolved",
-                    "resolved_by": resolved_by,
-                    "action": action,
-                    "decision": action,
-                    "resolved_at": utc_now(),
-                    "resolution_result": result,
-                }},
-            )
+
+            def resolve_keep_both(session: Any | None) -> None:
+                updated = self.reviews.update_one(
+                    {
+                        "review_id": review_id,
+                        "user_id": user_id,
+                        "status": "pending",
+                    },
+                    {"$set": {
+                        "status": "resolved",
+                        "resolved_by": resolved_by,
+                        "action": action,
+                        "decision": action,
+                        "resolved_at": utc_now(),
+                        "resolution_result": result,
+                    }},
+                    **_session_kwargs(session),
+                )
+                if getattr(updated, "matched_count", 1) == 0:
+                    raise ValueError("The review was resolved by another request.")
+
+            self._run_transaction(resolve_keep_both)
             return result
         if action not in action_map:
             raise ValueError("Unsupported review action.")
@@ -4515,22 +4979,16 @@ class DeduplicationEngine:
                 "reject_incoming",
             }
             else None,
-        )
-        if result.get("status") == "recovering":
-            return result
-        self.reviews.update_one(
-            {"review_id": review_id, "user_id": user_id},
-            {"$set": {
-                "status": "resolved",
+            review_resolution={
                 "resolved_by": resolved_by,
                 "action": action,
                 "target_memory_id": (
                     target_memory_id or review.get("target_memory_id")
                 ),
-                "resolved_at": utc_now(),
-                "resolution_result": result,
-            }},
+            },
         )
+        if result.get("status") == "recovering":
+            return result
         return {
             "status": "resolved",
             "action": action,
@@ -4540,18 +4998,134 @@ class DeduplicationEngine:
             "result": result,
         }
 
+    @staticmethod
+    def _recovery_snapshot_matches(
+        current: Mapping[str, Any],
+        expected: Mapping[str, Any],
+    ) -> bool:
+        return (
+            {key: value for key, value in current.items() if key != "_id"}
+            == {key: value for key, value in expected.items() if key != "_id"}
+        )
+
+    @staticmethod
+    def _recovery_operation_marker(
+        document: Mapping[str, Any],
+        operation_id: str,
+    ) -> bool:
+        metadata = document.get("metadata")
+        if not isinstance(metadata, Mapping):
+            return False
+        return any(
+            isinstance(metadata.get(key), Mapping)
+            and metadata[key].get("operation_id") == operation_id
+            for key in (
+                "last_deduplication",
+                "last_dedup",
+                "superseded",
+                "review_resolution",
+                "recovery_rollback",
+            )
+        )
+
+    def _recovery_conflict(
+        self,
+        operation_id: str,
+        action: str,
+        memory_id: str,
+        reason: str,
+        *,
+        session: Any | None,
+    ) -> RecoveryResult:
+        details = {
+            "memory_id": memory_id,
+            "reason": reason,
+            "at": utc_now(),
+        }
+        operation = self.operations.find_one(
+            {"_id": operation_id},
+            **_session_kwargs(session),
+        )
+        if operation and operation.get("state") not in {
+            OperationState.COMPLETED.value,
+            OperationState.RESTORED.value,
+        }:
+            self._set_operation_state(
+                operation_id,
+                OperationState.RECOVERY_REQUIRED,
+                session=session,
+                recovery_action=action,
+                recovery_conflict=details,
+                error=reason,
+            )
+        elif operation:
+            self.operations.update_one(
+                {"_id": operation_id, "state": operation["state"]},
+                {"$set": {
+                    "recovery_action": action,
+                    "recovery_conflict": details,
+                    "error": reason,
+                    "updated_at": utc_now(),
+                }},
+                **_session_kwargs(session),
+            )
+        self.journals.update_one(
+            {"operation_id": operation_id},
+            {"$set": {
+                "recovery_action": action,
+                "recovery_conflict": details,
+                "error": reason,
+            }},
+            **_session_kwargs(session),
+        )
+        return RecoveryResult(operation_id, action, False, reason)
+
     def recover(self, operation_id: str, *, action: str = "resume") -> RecoveryResult:
-        operation = self.operations.find_one({"_id": operation_id})
-        if not operation:
-            raise ValueError("Unknown operation.")
         if action not in {"resume", "rollback", "reconcile"}:
             raise ValueError("Unsupported recovery action.")
-        journal = self.journals.find_one({"operation_id": operation_id})
+        return self._run_transaction(
+            lambda session: self._recover_in_transaction(
+                operation_id,
+                action,
+                session=session,
+            )
+        )
+
+    def _recover_in_transaction(
+        self,
+        operation_id: str,
+        action: str,
+        *,
+        session: Any | None,
+    ) -> RecoveryResult:
+        session_options = _session_kwargs(session)
+        operation = self.operations.find_one({"_id": operation_id}, **session_options)
+        if not operation:
+            raise ValueError("Unknown operation.")
+        if (
+            operation.get("state") == OperationState.COMPLETED.value
+            and action != "rollback"
+        ):
+            return RecoveryResult(
+                operation_id, action, True, "operation was already completed",
+            )
+        if (
+            operation.get("state") == OperationState.RESTORED.value
+            and action == "rollback"
+        ):
+            return RecoveryResult(
+                operation_id, action, True, "operation was already rolled back",
+            )
+        journal = self.journals.find_one(
+            {"operation_id": operation_id},
+            **session_options,
+        )
         if journal is None:
             if action == "rollback":
                 self._set_operation_state(
                     operation_id,
                     OperationState.RESTORED,
+                    session=session,
                     recovery_action=action,
                     recovered_at=utc_now(),
                 )
@@ -4566,27 +5140,105 @@ class DeduplicationEngine:
 
         user_id = journal["user_id"]
         changed_ids = list(journal.get("changed_memory_ids") or [])
+        originals = {
+            str(row["memory_id"]): row
+            for row in journal.get("originals", [])
+        }
         if action == "rollback":
-            original_ids: set[str] = set()
-            for original in journal.get("originals", []):
-                memory_id = str(original["memory_id"])
-                original_ids.add(memory_id)
-                self.memories.replace_one(
+            for memory_id, original in originals.items():
+                current = self.memories.find_one(
                     {"user_id": user_id, "memory_id": memory_id},
-                    original,
-                    upsert=True,
+                    **session_options,
                 )
-            for memory_id in journal.get("created_memory_ids", []):
-                if memory_id not in original_ids:
-                    self.memories.delete_one({
+                if current is None:
+                    return self._recovery_conflict(
+                        operation_id, action, memory_id,
+                        "original memory is missing; rollback will not recreate it",
+                        session=session,
+                    )
+                rollback_marker = (current.get("metadata") or {}).get(
+                    "recovery_rollback"
+                )
+                if (
+                    isinstance(rollback_marker, Mapping)
+                    and rollback_marker.get("operation_id") == operation_id
+                ):
+                    continue
+                if self._recovery_snapshot_matches(current, original):
+                    continue
+                if (
+                    not self._recovery_operation_marker(current, operation_id)
+                    or int(current.get("revision") or 1)
+                    != int(original.get("revision") or 1) + 1
+                ):
+                    return self._recovery_conflict(
+                        operation_id, action, memory_id,
+                        "memory changed after the journaled mutation; rollback refused",
+                        session=session,
+                    )
+                restored = dict(original)
+                restored["revision"] = int(current.get("revision") or 1) + 1
+                restored_metadata = dict(original.get("metadata") or {})
+                restored_metadata["recovery_rollback"] = {
+                    "operation_id": operation_id,
+                    "at": utc_now(),
+                }
+                restored["metadata"] = restored_metadata
+                restored["sync_status"] = {
+                    "mongodb": {"status": "completed", "error": None},
+                    "pinecone": {"status": "pending", "error": None},
+                    "neo4j": {"status": "pending", "error": None},
+                }
+                result = self.memories.replace_one(
+                    {
                         "user_id": user_id,
                         "memory_id": memory_id,
-                    })
+                        "revision": current.get("revision"),
+                    },
+                    restored,
+                    **session_options,
+                )
+                if getattr(result, "matched_count", 1) == 0:
+                    return self._recovery_conflict(
+                        operation_id, action, memory_id,
+                        "memory revision changed during rollback; retry recovery",
+                        session=session,
+                    )
+            for memory_id in journal.get("created_memory_ids", []):
+                memory_id = str(memory_id)
+                if memory_id in originals:
+                    continue
+                current = self.memories.find_one(
+                    {"user_id": user_id, "memory_id": memory_id},
+                    **session_options,
+                )
+                if current is None:
+                    continue
+                if not self._recovery_operation_marker(current, operation_id):
+                    return self._recovery_conflict(
+                        operation_id, action, memory_id,
+                        "created memory no longer belongs to this operation; deletion refused",
+                        session=session,
+                    )
+                deleted = self.memories.delete_one(
+                    {
+                        "user_id": user_id,
+                        "memory_id": memory_id,
+                        "revision": current.get("revision"),
+                    },
+                    **session_options,
+                )
+                if getattr(deleted, "deleted_count", 1) == 0:
+                    return self._recovery_conflict(
+                        operation_id, action, memory_id,
+                        "memory changed during rollback; retry recovery",
+                        session=session,
+                    )
             for memory_id in changed_ids:
-                current = self.memories.find_one({
-                    "user_id": user_id,
-                    "memory_id": memory_id,
-                })
+                current = self.memories.find_one(
+                    {"user_id": user_id, "memory_id": memory_id},
+                    **session_options,
+                )
                 self._queue_sync(
                     user_id,
                     memory_id,
@@ -4596,10 +5248,12 @@ class DeduplicationEngine:
                         if current and current.get("status") == "active"
                         else "delete"
                     ),
+                    session=session,
                 )
             self._set_operation_state(
                 operation_id,
                 OperationState.RESTORED,
+                session=session,
                 recovery_action=action,
                 recovered_at=utc_now(),
                 error=None,
@@ -4609,8 +5263,10 @@ class DeduplicationEngine:
                 {"$set": {
                     "recovery_action": action,
                     "recovered_at": utc_now(),
+                    "recovery_conflict": None,
                     "error": None,
                 }},
+                **session_options,
             )
             return RecoveryResult(
                 operation_id, action, True,
@@ -4623,17 +5279,18 @@ class DeduplicationEngine:
                 if not changed_ids:
                     changed_ids = list(dict.fromkeys(
                         row.get("memory_id")
-                        for row in self.outbox.find({
-                            "operation_id": operation_id,
-                        })
+                        for row in self.outbox.find(
+                            {"operation_id": operation_id},
+                            **session_options,
+                        )
                         if row.get("memory_id")
                     ))
                 desired_documents = [
                     memory for memory in (
-                        self.memories.find_one({
-                            "user_id": user_id,
-                            "memory_id": memory_id,
-                        })
+                        self.memories.find_one(
+                            {"user_id": user_id, "memory_id": memory_id},
+                            **session_options,
+                        )
                         for memory_id in changed_ids
                     )
                     if memory
@@ -4644,33 +5301,102 @@ class DeduplicationEngine:
                     "journal has no committed snapshot; use rollback instead",
                 )
         desired_ids = {str(document["memory_id"]) for document in desired_documents}
+        created_ids = {str(value) for value in journal.get("created_memory_ids", [])}
         for document in desired_documents:
-            self.memories.replace_one(
+            memory_id = str(document["memory_id"])
+            current = self.memories.find_one(
+                {"user_id": user_id, "memory_id": memory_id},
+                **session_options,
+            )
+            if current is not None:
+                if self._recovery_snapshot_matches(current, document):
+                    continue
+                if (
+                    self._recovery_operation_marker(current, operation_id)
+                    and int(current.get("revision") or 1)
+                    == int(document.get("revision") or 1)
+                ):
+                    continue
+                original = originals.get(memory_id)
+                if original is None:
+                    return self._recovery_conflict(
+                        operation_id, action, memory_id,
+                        "memory ID exists but is not part of this operation; overwrite refused",
+                        session=session,
+                    )
+                if (
+                    int(current.get("revision") or 1)
+                    != int(original.get("revision") or 1)
+                    or not self._recovery_snapshot_matches(current, original)
+                ):
+                    return self._recovery_conflict(
+                        operation_id, action, memory_id,
+                        "memory has a newer or different revision; replay refused",
+                        session=session,
+                    )
+                result = self.memories.replace_one(
+                    {
+                        "user_id": user_id,
+                        "memory_id": memory_id,
+                        "revision": original.get("revision"),
+                    },
+                    document,
+                    **session_options,
+                )
+                if getattr(result, "matched_count", 1) == 0:
+                    return self._recovery_conflict(
+                        operation_id, action, memory_id,
+                        "memory revision changed during replay; retry recovery",
+                        session=session,
+                    )
+                continue
+            if memory_id in originals or memory_id not in created_ids:
+                return self._recovery_conflict(
+                    operation_id, action, memory_id,
+                    "journaled memory is missing and cannot be safely recreated",
+                    session=session,
+                )
+            self.memories.insert_one(document, **session_options)
+
+        for memory_id in created_ids - desired_ids:
+            current = self.memories.find_one(
+                {"user_id": user_id, "memory_id": memory_id},
+                **session_options,
+            )
+            if current is None:
+                continue
+            if not self._recovery_operation_marker(current, operation_id):
+                return self._recovery_conflict(
+                    operation_id, action, memory_id,
+                    "unexpected created memory belongs to another write; deletion refused",
+                    session=session,
+                )
+            self.memories.delete_one(
                 {
                     "user_id": user_id,
-                    "memory_id": document["memory_id"],
-                },
-                document,
-                upsert=True,
-            )
-        for memory_id in journal.get("created_memory_ids", []):
-            if memory_id not in desired_ids:
-                self.memories.delete_one({
-                    "user_id": user_id,
                     "memory_id": memory_id,
-                })
-        if operation.get("state") != OperationState.COMMITTING.value:
+                    "revision": current.get("revision"),
+                },
+                **session_options,
+            )
+        current_state = operation.get("state")
+        if current_state != OperationState.COMMITTING.value:
             self._set_operation_state(
                 operation_id,
                 OperationState.RECOVERY_REQUIRED,
+                session=session,
                 recovery_action=action,
             )
-            self._set_operation_state(operation_id, OperationState.COMMITTING)
+            self._set_operation_state(
+                operation_id,
+                OperationState.COMMITTING,
+                session=session,
+            )
         for memory_id in changed_ids or sorted(desired_ids):
-            current = self.memories.find_one({
-                "user_id": user_id,
-                "memory_id": memory_id,
-            })
+            current = self.memories.find_one(
+                {"user_id": user_id, "memory_id": memory_id},
+                **session_options,
+            )
             self._queue_sync(
                 user_id,
                 memory_id,
@@ -4680,19 +5406,32 @@ class DeduplicationEngine:
                     if current and current.get("status") == "active"
                     else "delete"
                 ),
+                session=session,
             )
-        current_state = self.operations.find_one({"_id": operation_id})["state"]
-        if current_state == OperationState.COMMITTING.value:
-            self._set_operation_state(operation_id, OperationState.SYNC_PENDING)
+        current_operation = self.operations.find_one(
+            {"_id": operation_id},
+            **session_options,
+        )
+        if current_operation["state"] == OperationState.COMMITTING.value:
+            self._set_operation_state(
+                operation_id,
+                OperationState.SYNC_PENDING,
+                session=session,
+            )
         self.journals.update_one(
             {"operation_id": operation_id},
             {"$set": {
                 "recovery_action": action,
                 "recovered_at": utc_now(),
+                "recovery_conflict": None,
                 "error": None,
             }},
+            **session_options,
         )
-        completed = self._complete_if_synchronized(operation_id)
+        completed = self._complete_if_synchronized(
+            operation_id,
+            session=session,
+        )
         return RecoveryResult(
             operation_id,
             action,

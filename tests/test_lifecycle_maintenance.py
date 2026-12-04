@@ -732,7 +732,84 @@ def test_graph_candidate_is_hydrated_from_user_scoped_mongo_record():
 
     assert errors == []
     assert candidates[0].memory.memory_id == "existing"
-    assert candidates[0].source == "graph"
+    assert candidates[0].source == "structural"
+    assert "graph" in candidates[0].metadata["retrieval_sources"]
+    assert candidates[0].metadata["backend_evidence"]["neo4j"] == 0.65
+
+
+def test_candidate_fusion_rewards_cross_source_support_and_balances_sources():
+    incoming = _memory(
+        "incoming",
+        "The user loves fantasy novels.",
+        metadata={"fact_key": "preference:reading"},
+    )
+    memories = [
+        _memory(
+            "shared",
+            "A distinct memory about novels and books.",
+            metadata={"fact_key": "preference reading"},
+        ).model_dump(mode="python"),
+        _memory(
+            "mongo-only",
+            "The user prefers green tea.",
+            metadata={"fact_key": "preference reading"},
+        ).model_dump(mode="python"),
+        _memory("vector-only", "The user lives in Paris.").model_dump(
+            mode="python"
+        ),
+        _memory("graph-only", "The user has a bicycle.").model_dump(
+            mode="python"
+        ),
+    ]
+    for document in memories:
+        document["updated_at"] = datetime.now(timezone.utc)
+
+    class _VectorIndex:
+        def query(self, **kwargs):
+            assert kwargs["namespace"] == incoming.user_id
+            return {"matches": [
+                {"id": "shared", "score": 0.96},
+                {"id": "vector-only", "score": 0.90},
+            ]}
+
+    class _GraphSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+        def run(self, _query, **kwargs):
+            assert kwargs["user_id"] == incoming.user_id
+            return [
+                {"memory_id": "shared", "relationship_matches": 1},
+                {"memory_id": "graph-only", "relationship_matches": 0},
+            ]
+
+    class _GraphDriver:
+        def session(self):
+            return _GraphSession()
+
+    engine = _engine(memories)
+    engine.candidate_limit = 3
+    engine.vector_min_score = 0.0
+    engine.embedding_function = lambda _text: [0.1]
+    engine.pinecone = _VectorIndex()
+    engine.neo4j = _GraphDriver()
+
+    candidates, errors = engine._find_candidates(incoming)
+    by_id = {candidate.memory.memory_id: candidate for candidate in candidates}
+
+    assert errors == []
+    assert set(by_id) == {"shared", "vector-only", "graph-only"}
+    shared = by_id["shared"]
+    assert shared.source == "vector"
+    assert set(shared.metadata["backend_evidence"]) == {
+        "mongodb",
+        "pinecone",
+        "neo4j",
+    }
+    assert shared.metadata["fusion_score"] > shared.score
 
 
 def test_detailed_same_category_fact_updates_existing_core_fact():
@@ -1774,8 +1851,12 @@ def test_recovery_replays_desired_snapshot_and_rollback_removes_partial_create()
         "revision": 1,
         "status": "active",
     }
-    partially_updated = {**original, "content": "Partially written"}
-    desired = {**original, "content": "Fully updated", "revision": 2}
+    desired = {
+        **original,
+        "content": "Fully updated",
+        "revision": 2,
+        "metadata": {"last_deduplication": {"operation_id": "resume-op"}},
+    }
     op_id = "resume-op"
     rollback_id = "rollback-op"
     operations = [
@@ -1797,28 +1878,94 @@ def test_recovery_replays_desired_snapshot_and_rollback_removes_partial_create()
             "changed_memory_ids": ["existing", "new-memory"],
             "created_memory_ids": ["new-memory"],
             "originals": [original],
-            "desired_documents": [desired],
+            "desired_documents": [{
+                **original,
+                "content": "Rolled back",
+                "revision": 2,
+                "metadata": {"last_deduplication": {"operation_id": rollback_id}},
+            }],
         },
     ]
-    engine = _engine(
-        memories=[partially_updated, {
-            **_memory("new-memory", "Partially inserted").model_dump(mode="python"),
+    resume_engine = _engine(
+        memories=[original],
+        operations=operations[:1],
+        journals=journals[:1],
+    )
+    rollback_engine = _engine(
+        memories=[{
+            **original,
+            "content": "Rolled back",
+            "revision": 2,
+            "metadata": {"last_deduplication": {"operation_id": rollback_id}},
+        }, {
+            **_memory(
+                "new-memory",
+                "Partially inserted",
+                metadata={"last_deduplication": {"operation_id": rollback_id}},
+            ).model_dump(mode="python"),
             "status": "active",
         }],
         operations=operations,
-        journals=journals,
+        journals=journals[1:],
     )
 
-    resumed = engine.recover(op_id, action="resume")
+    resumed = resume_engine.recover(op_id, action="resume")
     assert resumed.recovered is True
-    assert engine.memories.find_one({"memory_id": "existing"})["content"] == "Fully updated"
-    assert engine.operations.find_one({"_id": op_id})["state"] == "COMPLETED"
+    assert resume_engine.memories.find_one({"memory_id": "existing"})["content"] == "Fully updated"
+    assert resume_engine.operations.find_one({"_id": op_id})["state"] == "COMPLETED"
 
-    rolled_back = engine.recover(rollback_id, action="rollback")
+    rolled_back = rollback_engine.recover(rollback_id, action="rollback")
     assert rolled_back.recovered is True
-    assert engine.memories.find_one({"memory_id": "existing"})["content"] == original["content"]
-    assert engine.memories.find_one({"memory_id": "new-memory"}) is None
-    assert engine.operations.find_one({"_id": rollback_id})["state"] == "RESTORED"
+    restored = rollback_engine.memories.find_one({"memory_id": "existing"})
+    assert restored["content"] == original["content"]
+    assert restored["revision"] == 3
+    assert restored["metadata"]["recovery_rollback"]["operation_id"] == rollback_id
+    assert rollback_engine.memories.find_one({"memory_id": "new-memory"}) is None
+    assert rollback_engine.operations.find_one({"_id": rollback_id})["state"] == "RESTORED"
+
+
+def test_recovery_never_overwrites_a_newer_memory_revision():
+    original = {
+        **_memory("existing", "The user likes swimming.").model_dump(mode="python"),
+        "revision": 1,
+        "status": "active",
+    }
+    newer = {
+        **original,
+        "content": "The user now prefers cycling.",
+        "revision": 3,
+        "metadata": {"last_deduplication": {"operation_id": "later-operation"}},
+    }
+    desired = {
+        **original,
+        "content": "The user likes hiking.",
+        "revision": 2,
+        "metadata": {"last_deduplication": {"operation_id": "interrupted-operation"}},
+    }
+    engine = _engine(
+        memories=[newer],
+        operations=[{
+            "_id": "interrupted-operation",
+            "state": "RECOVERY_REQUIRED",
+        }],
+        journals=[{
+            "operation_id": "interrupted-operation",
+            "user_id": "lifecycle-user",
+            "changed_memory_ids": ["existing"],
+            "created_memory_ids": [],
+            "originals": [original],
+            "desired_documents": [desired],
+        }],
+    )
+
+    outcome = engine.recover("interrupted-operation", action="resume")
+
+    assert outcome.recovered is False
+    assert "newer or different revision" in outcome.reason
+    assert engine.memories.find_one({"memory_id": "existing"})["content"] == newer["content"]
+    assert engine.journals.find_one({
+        "operation_id": "interrupted-operation",
+    })["recovery_conflict"]["memory_id"] == "existing"
 
 
 def test_automatic_recovery_only_processes_stale_operations():

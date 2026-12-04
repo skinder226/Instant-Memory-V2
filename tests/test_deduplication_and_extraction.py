@@ -222,7 +222,7 @@ def test_save_memory_rejects_invalid_source_reliability(monkeypatch, invalid_sco
         )
 
 
-def test_in_message_dedup_removes_exact_and_fuzzy_duplicates():
+def test_in_message_dedup_removes_exact_normalized_duplicates():
     docs = [
         extracted("The user's name is Skinder."),
         extracted("The user’s name is skinder."),
@@ -285,15 +285,56 @@ def test_in_message_dedup_preserves_distinct_periods_and_relationship_objects():
     ) == [first_period, second_period, microsoft, google]
 
 
-def test_in_message_fuzzy_dedup_preserves_negation_and_numeric_changes():
-    affirmative = extracted("The user is allergic to peanuts.")
-    negative = extracted("The user is not allergic to peanuts.")
-    age_29 = extracted("The user is 29 years old.", category="Personal")
-    age_30 = extracted("The user is 30 years old.", category="Personal")
+def test_in_message_dedup_preserves_polarity_history_and_numeric_changes():
+    affirmative = extracted("I like Python.", category="Preference")
+    negative = extracted("I don't like Python.", category="Preference")
+    current_residence = extracted("I live in Lahore.", category="Residence")
+    former_residence = extracted(
+        "I previously lived in Lahore.",
+        category="Residence",
+    )
+    age_18 = extracted("My age is 18.", category="Personal")
+    age_19 = extracted("My age is 19.", category="Personal")
 
     assert deduplicate_extracted_memories(
-        [affirmative, negative, age_29, age_30]
-    ) == [affirmative, negative, age_29, age_30]
+        [
+            affirmative,
+            negative,
+            current_residence,
+            former_residence,
+            age_18,
+            age_19,
+        ]
+    ) == [
+        affirmative,
+        negative,
+        current_residence,
+        former_residence,
+        age_18,
+        age_19,
+    ]
+
+
+def test_in_message_dedup_preserves_entity_type_and_validity_changes():
+    person = {
+        **extracted("The user is associated with Acme.", category="Personal"),
+        "entities": [{"name": "Acme", "type": "Organization"}],
+        "validity": {"is_current": True},
+    }
+    place = {
+        **person,
+        "entities": [{"name": "Acme", "type": "Location"}],
+    }
+    historical = {
+        **person,
+        "validity": {"is_current": False},
+    }
+
+    assert deduplicate_extracted_memories([person, place, historical]) == [
+        person,
+        place,
+        historical,
+    ]
 
 
 def test_extracted_batch_saves_valid_items_and_returns_invalid_items(monkeypatch):
