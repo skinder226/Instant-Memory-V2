@@ -36,8 +36,9 @@ class MemoryFactory:
 
             item["memory_id"] = str(uuid4())
             item["user_id"] = user_id
+            recorded_at = datetime.now(timezone.utc)
             item["validity"] = {
-                "valid_from": datetime.now(timezone.utc),
+                "valid_from": recorded_at,
                 "valid_until": None,
                 "is_current": True
             }
@@ -47,10 +48,13 @@ class MemoryFactory:
             if not isinstance(source, dict):
                 raise TypeError("Memory source must be a dictionary.")
             source["speaker"] = speaker
+            if source.get("timestamp") is None:
+                source["timestamp"] = recorded_at
+                source["timestamp_inferred"] = True
             item["source"] = source
 
-
             memory = cls.create(item)
+            memory.validate_for_ingestion()
 
             documents.append(
                 memory.model_dump(mode="python")

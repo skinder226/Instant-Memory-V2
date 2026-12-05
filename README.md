@@ -24,6 +24,28 @@ for failure in result["failed"]:
     print(failure["error"])
 ```
 
+## Letting an agent save memories
+
+For LangChain-compatible agents, bind the save tool to the authenticated
+user's ID and include it in the agent's tool list:
+
+```python
+from instant_memory.agent_tools import create_agent_memory_tool
+
+memory_tool = create_agent_memory_tool(authenticated_user_id)
+agent_tools = [memory_tool]
+# Pass agent_tools to your agent constructor.
+```
+
+The agent can call `save_agent_memory` with a grounded event, experience,
+fact, or workflow description as ordinary natural language; it does not need
+to label it as episodic, semantic, or procedural. The existing extractor
+chooses the memory type and structure from meaning and context; the normal
+validation, deduplication, and outbox synchronization pipeline saves it.
+Saved source records identify the agent as the speaker.
+Bind the tool to a trusted authenticated user ID rather than allowing the
+agent to choose a user ID in its tool arguments.
+
 # Conflict reviews
 
 The terminal asks a short question only when deterministic rules and JEv cannot
@@ -31,16 +53,17 @@ resolve an uncertain conflict. It shows the earlier and newer facts, then lets
 the user choose the newer fact, the earlier fact, enter another fact, or skip.
 Internal IDs, confidence scores, and JEv details are not shown.
 
-Reviews are shown one at a time. Ordinary reviews wait one hour after the last
-prompt; the terminal checks again at startup and after each new input. Skipping
-defers that review for 24 hours. An invalid or unrelated
+Newly queued reviews are eligible immediately and are shown one at a time; a
+previous prompt does not delay a new conflict. Skipping defers that review for
+24 hours, while a review involving a memory with importance greater than 0.8
+is eligible again after one hour. Other pending reviews remain eligible.
+An invalid or unrelated
 “Other” answer is not saved or echoed; the first attempt is deferred for one
 hour, and a second invalid attempt is deferred for 24 hours.
 
-A review is prioritized immediately after the current prompt when either fact
-has importance greater than 0.8 and was retrieved at least three times in the
-last 30 days. Call the service API when an application actually retrieves a
-memory:
+A high-importance review is prioritized ahead of ordinary due reviews when
+either fact has importance greater than 0.8; retrieval counts are not required.
+Call the service API when an application actually retrieves a memory:
 
 ```python
 from instant_memory.memory_service import record_memory_use
@@ -99,6 +122,27 @@ fingerprint matches are prioritized, and the final candidate limit is applied
 after fusion and source balancing. Every source is scoped to the requested
 user; MongoDB remains authoritative.
 
+## Episodic, semantic, and procedural memories
+
+The extractor emits structured details for episodic events, semantic
+assertions, and procedures in addition to the shared memory fields. New
+extracted memories are validated before saving: events retain ordered actions
+and participants, semantic assertions retain their epistemic status and
+supporting evidence, and procedures retain ordered steps, conditions, and
+branches. Exact user input is stored as source evidence; the recording time,
+user-mentioned event/fact time, and application-managed validity remain
+separate fields.
+
+Deduplication is conservative across these types. Different memory types do
+not update one another. Events and procedures are compared by explicit identity
+when available; missing or conflicting identity/structure is kept separate
+or queued for review rather than silently merged. Compatible event details are
+merged in order, and procedure updates keep the previous typed version in
+`metadata.memory_type_history`. Legacy documents without typed details remain
+readable. MongoDB remains authoritative; Pinecone receives serialized typed
+details, while Neo4j projects events, ordered event actions, procedures, and
+ordered procedure steps into user-scoped graph nodes.
+
 The outbox stores one row per user/memory with independent Pinecone and Neo4j
 states. Workers claim target work with an expiring lease, a claim token, and a
 row-version guard. Stale claims cannot complete or update MongoDB sync status;
@@ -107,6 +151,12 @@ External synchronization is idempotent, reads MongoDB before writing, and
 checks again afterward to reconcile a concurrent memory update. Neo4j also
 rejects graph upserts older than its stored memory revision. The `GraphFactory`
 module has one authoritative implementation for graph-document construction.
+
+To reconcile existing MongoDB records into configured secondary databases,
+run `uv run -m instant_memory.outbox_worker --backfill` (optionally with
+`--user-id USER`). This queues active memories for upsert and non-active
+memories for deletion. Start the regular outbox worker afterward to process
+the queued changes.
 
 No destructive database migration is required for these behaviors. Existing
 mutation journals retain full before/after snapshots intentionally for

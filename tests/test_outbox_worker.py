@@ -2,6 +2,7 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+from instant_memory.deduplication_engine import DeduplicationEngine
 from instant_memory.outbox_worker import OutboxWorker
 
 
@@ -368,3 +369,39 @@ def test_stale_delete_event_uses_current_active_mongodb_memory():
 
     assert len(pinecone.upserts) == 1
     assert pinecone.deletes == []
+
+
+def test_reindex_all_reconciles_active_and_archived_memories_by_user():
+    class _MemoryInventory:
+        def find(self, query):
+            rows = [
+                {"user_id": "user-1", "memory_id": "active-1", "status": "active"},
+                {"user_id": "user-1", "memory_id": "archived-1", "status": "archived"},
+                {"user_id": "user-2", "memory_id": "other-user", "status": "active"},
+            ]
+            return [
+                row for row in rows
+                if all(row.get(key) == value for key, value in query.items())
+            ]
+
+    class _QueuedChanges:
+        def __init__(self):
+            self.updates = []
+
+        def update_one(self, query, update, **kwargs):
+            self.updates.append((query, update, kwargs))
+
+    outbox = _QueuedChanges()
+    engine = SimpleNamespace(memories=_MemoryInventory(), outbox=outbox)
+
+    queued = DeduplicationEngine.reindex_all(engine, user_id="user-1")
+
+    assert queued == 2
+    assert [
+        update[1]["$set"]["operation"]
+        for update in outbox.updates
+    ] == ["upsert", "delete"]
+    assert [update[0]["user_id"] for update in outbox.updates] == [
+        "user-1",
+        "user-1",
+    ]

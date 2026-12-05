@@ -1129,6 +1129,36 @@ def test_skipping_review_defers_it_for_one_day():
     assert engine.next_due_review("lifecycle-user") is None
 
 
+def test_skipping_high_importance_review_retries_after_one_hour():
+    important = {
+        **_memory("important-memory", "The user's name is Alex.").model_dump(
+            mode="python"
+        ),
+        "importance": 0.9,
+        "status": "active",
+    }
+    engine = _engine(memories=[important])
+    engine.reviews.insert_one({
+        "review_id": "important-review",
+        "user_id": "lifecycle-user",
+        "memory_id": "important-memory",
+        "existing_memory_id": "important-memory",
+        "status": "pending",
+    })
+
+    next_prompt_at = engine.skip_pending_review(
+        "lifecycle-user",
+        "important-review",
+    )
+
+    review = engine.reviews.find_one({"review_id": "important-review"})
+    assert timedelta(minutes=59) <= (
+        next_prompt_at - review["last_prompted_at"]
+    ) <= timedelta(hours=1, minutes=1)
+    assert review["status"] == "pending"
+    assert review["skip_count"] == 1
+
+
 def test_expired_review_stays_pending_and_retries_after_queue_cooldown():
     engine = _engine()
     engine.reviews.insert_one({
@@ -1153,7 +1183,7 @@ def test_expired_review_stays_pending_and_retries_after_queue_cooldown():
     ) <= timedelta(hours=1, minutes=1)
 
 
-def test_terminal_wait_time_uses_one_hour_user_queue_cooldown():
+def test_due_review_is_not_delayed_by_a_previous_prompt():
     engine = _engine()
     now = utc_now()
     engine.review_schedule.insert_one({
@@ -1170,7 +1200,10 @@ def test_terminal_wait_time_uses_one_hour_user_queue_cooldown():
 
     wait_seconds = engine.seconds_until_next_review("lifecycle-user")
 
-    assert 3598 <= wait_seconds <= 3600
+    assert wait_seconds == 0
+    assert engine.next_due_review("lifecycle-user")["review_id"] == (
+        "queued-review"
+    )
 
 
 def test_review_snapshots_are_compacted_to_memory_ids():
@@ -1212,7 +1245,7 @@ def test_review_snapshots_are_compacted_to_memory_ids():
         "target_memory_id": "earlier-memory",
         "status": "pending",
         "created_at": created_at,
-        "next_prompt_at": created_at,
+        "next_prompt_at": created_at + timedelta(hours=1),
     }
     engine = _engine(memories=[earlier, newer])
     engine.reviews.insert_one(legacy_review)
@@ -1228,7 +1261,7 @@ def test_review_snapshots_are_compacted_to_memory_ids():
     assert saved["existing_memory_id"] == "earlier-memory"
     assert "memory" not in saved
     assert "existing_memory" not in saved
-    assert saved["next_prompt_at"] == created_at + timedelta(hours=1)
+    assert saved["next_prompt_at"] == created_at
 
 
 def test_invalid_other_answer_is_delayed_then_suppressed_for_a_day():
@@ -1289,7 +1322,7 @@ def test_memory_use_counter_is_idempotent_and_limited_to_thirty_days():
     assert engine._memory_use_count("lifecycle-user", "used-memory") == 2
 
 
-def test_important_frequently_used_review_bypasses_one_hour_queue_delay():
+def test_important_review_is_prioritized_without_usage_events():
     important = {
         **_memory("frequent-memory", "The user works at Contoso.").model_dump(
             mode="python"
@@ -1326,20 +1359,11 @@ def test_important_frequently_used_review_bypasses_one_hour_queue_delay():
     })
 
     assert engine.next_due_review("lifecycle-user")["review_id"] == (
-        "ordinary-review"
-    )
-    engine.mark_review_prompted("lifecycle-user", "ordinary-review")
-    assert engine.next_due_review("lifecycle-user") is None
-
-    for event_number in range(3):
-        engine.record_memory_use(
-            "lifecycle-user",
-            "frequent-memory",
-            event_id=f"frequent-use-{event_number}",
-        )
-
-    assert engine.next_due_review("lifecycle-user")["review_id"] == (
         "important-review"
+    )
+    engine.skip_pending_review("lifecycle-user", "important-review")
+    assert engine.next_due_review("lifecycle-user")["review_id"] == (
+        "ordinary-review"
     )
 
 

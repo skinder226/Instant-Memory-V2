@@ -29,7 +29,7 @@ def test_pinecone_metadata_omits_null_validity_values():
         "content": "A test memory.",
         "summary": "A test memory.",
         "status": "active",
-        "memory_type": "personal",
+        "memory_type": "semantic",
         "category": "Test",
         "confidence": 0.91,
         "importance": 0.72,
@@ -46,6 +46,11 @@ def test_pinecone_metadata_omits_null_validity_values():
         "metadata": {
             "fact_key": "user|works_at",
             "tags": ["employment"],
+            "memory_type_history": [{"revision": 1}],
+        },
+        "semantic_details": {
+            "assertion_status": "explicit",
+            "supporting_evidence": ["The source statement."],
         },
         "validity": {
             "valid_from": datetime(2026, 11, 26, tzinfo=timezone.utc),
@@ -75,8 +80,16 @@ def test_pinecone_metadata_omits_null_validity_values():
     assert metadata["source_timestamp"] == "2026-11-27T00:00:00+00:00"
     assert metadata["source_speaker"] == "user"
     assert metadata["source_type"] == "conversation"
-    assert json.loads(metadata["metadata_json"]) == {
+    serialized_metadata = json.loads(metadata["metadata_json"])
+    assert serialized_metadata == {
         "fact_key": "user|works_at",
         "tags": ["employment"],
+    }
+    assert "memory_type_history" not in serialized_metadata
+    assert json.loads(metadata["typed_details_json"]) == {
+        "semantic_details": {
+            "assertion_status": "explicit",
+            "supporting_evidence": ["The source statement."],
+        }
     }
     assert all(value is not None for value in metadata.values())

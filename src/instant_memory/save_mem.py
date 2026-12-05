@@ -40,6 +40,7 @@ from .memory_service import (
     skip_pending_review,
 )
 from .prompt import MEMORY_EXTRACTION_PROMPT
+from .memory_type_utils import canonical_type_identity
 from .deduplication_engine import (
     REVIEW_ANSWER_TIMEOUT,
     _is_explicit_correction,
@@ -158,6 +159,7 @@ def _fingerprint(document: dict[str, Any]) -> str:
     if not isinstance(relationships, list):
         relationships = []
     canonical = {
+        "memory_type_identity": canonical_type_identity(document),
         "category": _normalise(str(document.get("category", ""))),
         "content": _normalise(str(document.get("content", ""))),
         "timespan": {
@@ -214,6 +216,11 @@ def _deduplication_context(document: dict[str, Any]) -> tuple[Any, ...]:
     ))))
     return (
         _normalise(str(document.get("category", ""))),
+        json.dumps(
+            canonical_type_identity(document),
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
         _normalise(str(timespan.get("start") or "")),
         _normalise(str(timespan.get("end") or "")),
         _normalise(str(validity.get("valid_from") or "")),
@@ -289,11 +296,35 @@ def deduplicate_extracted_memories(
     return unique
 
 
-def extract_memories(user_input: str) -> list[Any]:
+def extract_memories(
+    user_input: str,
+    *,
+    speaker: str = "user",
+) -> list[Any]:
     """Extract structured memories using the configured Groq model."""
+    if speaker not in {"user", "assistant", "system"}:
+        raise ValueError("speaker must be user, assistant, or system.")
+    speaker_context = {
+        "user": (
+            "The input was supplied by the user. First-person references "
+            "normally refer to the user."
+        ),
+        "assistant": (
+            "The input was supplied by the assistant/agent. First-person "
+            "references refer to the assistant/agent, not the user. Preserve "
+            "that actor identity in extracted memories."
+        ),
+        "system": (
+            "The input was supplied by a system source. Preserve the actor "
+            "explicitly described in the input; do not infer that it is the user."
+        ),
+    }[speaker]
     response = Extractor.invoke(
         [
-            {"role": "system", "content": MEMORY_EXTRACTION_PROMPT},
+            {
+                "role": "system",
+                "content": f"{MEMORY_EXTRACTION_PROMPT}\n\n{speaker_context}",
+            },
             {"role": "user", "content": user_input},
         ]
     )
@@ -401,6 +432,7 @@ def _save_extracted_memories(
             source.setdefault("speaker", speaker)
             source.setdefault("timestamp", None)
             source.setdefault("source_type", "conversation")
+            source["evidence"] = user_input
             # Reliability is supplied by the source integration, not inferred.
             source.pop("reliability", None)
             if source_reliability is not None:
@@ -519,7 +551,7 @@ def save_memory(
 
     _start_background_sync()
 
-    extracted = extract_memories(user_input)
+    extracted = extract_memories(user_input, speaker=speaker)
     if not extracted:
         print("[yellow]No useful memories were extracted.[/yellow]")
         return []

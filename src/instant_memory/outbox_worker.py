@@ -3,7 +3,7 @@
 Outbox worker: keeps Pinecone and Neo4j in sync with MongoDB.
 
     python -m instant_memory.outbox_worker                 run forever
-    python -m instant_memory.outbox_worker --backfill      queue ALL active memories, then exit
+    python -m instant_memory.outbox_worker --backfill      queue MongoDB memories for reconciliation, then exit
     python -m instant_memory.outbox_worker --backfill --user-id U
     python -m instant_memory.outbox_worker --retry-failed  requeue rows that exhausted retries
     python -m instant_memory.outbox_worker --stats         print backlog numbers, then exit
@@ -76,6 +76,16 @@ GRAPH_SCHEMA = [
     "FOR (m:Memory) REQUIRE (m.user_id, m.memory_id) IS UNIQUE",
     "CREATE CONSTRAINT entity_identity IF NOT EXISTS "
     "FOR (e:Entity) REQUIRE (e.user_id, e.key) IS UNIQUE",
+    "CREATE CONSTRAINT event_identity IF NOT EXISTS "
+    "FOR (e:Event) REQUIRE (e.user_id, e.event_key) IS UNIQUE",
+    "CREATE CONSTRAINT event_action_identity IF NOT EXISTS "
+    "FOR (a:EventAction) REQUIRE "
+    "(a.user_id, a.event_key, a.order) IS UNIQUE",
+    "CREATE CONSTRAINT procedure_identity IF NOT EXISTS "
+    "FOR (p:Procedure) REQUIRE (p.user_id, p.procedure_key) IS UNIQUE",
+    "CREATE CONSTRAINT procedure_step_identity IF NOT EXISTS "
+    "FOR (s:ProcedureStep) REQUIRE "
+    "(s.user_id, s.procedure_key, s.order) IS UNIQUE",
 ]
 MAX_STALE_SYNC_RETRIES = 3
 
@@ -111,10 +121,12 @@ SET m.status = $status,
     m.source_speaker = $source_speaker,
     m.source_type = $source_type,
     m.metadata_json = $metadata_json,
+    m.typed_details_json = $typed_details_json,
     m.updated_at = $updated_at
 WITH m
 OPTIONAL MATCH (m)-[old:MENTIONS]->(:Entity)
 DELETE old
+WITH DISTINCT m
 RETURN m.revision AS revision
 """
 
@@ -141,6 +153,89 @@ UNWIND $keys AS key
 MATCH (e:Entity {user_id: $user_id, key: key})
 WHERE NOT (e)--()
 DELETE e
+"""
+
+Q_DELETE_ORPHAN_TYPED_NODES = """
+MATCH (n)
+WHERE n.user_id = $user_id
+  AND (n:Event OR n:EventAction OR n:Procedure OR n:ProcedureStep)
+  AND NOT (n)--()
+DELETE n
+"""
+
+Q_LINK_EVENT = """
+MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})
+MERGE (e:Event {user_id: $user_id, event_key: $event_key})
+SET e.event_id = $event_id,
+    e.location = $location,
+    e.outcome = $outcome,
+    e.context = $context,
+    e.timespan_start = $timespan_start,
+    e.timespan_end = $timespan_end
+MERGE (m)-[:DESCRIBES_EVENT {
+    user_id: $user_id, memory_id: $memory_id
+}]->(e)
+"""
+
+Q_LINK_EVENT_ACTION = """
+MATCH (e:Event {user_id: $user_id, event_key: $event_key})
+MERGE (a:EventAction {
+    user_id: $user_id, event_key: $event_key, order: $order
+})
+SET a.action = $action,
+    a.actor = $actor,
+    a.event_time = $event_time
+MERGE (e)-[:HAS_ACTION {
+    user_id: $user_id, memory_id: $memory_id, order: $order
+}]->(a)
+"""
+
+Q_LINK_EVENT_PARTICIPANT = """
+MATCH (e:Event {user_id: $user_id, event_key: $event_key})
+MATCH (p:Entity {user_id: $user_id, key: $participant_key})
+MERGE (e)-[:HAS_PARTICIPANT {
+    user_id: $user_id, memory_id: $memory_id
+}]->(p)
+"""
+
+Q_LINK_PROCEDURE = """
+MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})
+MERGE (p:Procedure {user_id: $user_id, procedure_key: $procedure_key})
+SET p.procedure_id = $procedure_id,
+    p.name = $name,
+    p.purpose = $purpose,
+    p.status = $status,
+    p.version = $version
+MERGE (m)-[:DESCRIBES_PROCEDURE {
+    user_id: $user_id, memory_id: $memory_id
+}]->(p)
+"""
+
+Q_LINK_PROCEDURE_STEP = """
+MATCH (p:Procedure {user_id: $user_id, procedure_key: $procedure_key})
+MERGE (s:ProcedureStep {
+    user_id: $user_id, procedure_key: $procedure_key, order: $order
+})
+SET s.action = $action,
+    s.condition = $condition,
+    s.expected_output = $expected_output,
+    s.failure_handling = $failure_handling,
+    s.alternatives_json = $alternatives_json
+MERGE (p)-[:HAS_STEP {
+    user_id: $user_id, memory_id: $memory_id, order: $order
+}]->(s)
+"""
+
+Q_LINK_NEXT_PROCEDURE_STEP = """
+MATCH (p:ProcedureStep {
+    user_id: $user_id, procedure_key: $procedure_key, order: $previous_order
+})
+MATCH (n:ProcedureStep {
+    user_id: $user_id, procedure_key: $procedure_key, order: $order
+})
+MERGE (p)-[:NEXT_STEP {
+    user_id: $user_id, memory_id: $memory_id
+}]->(n)
 """
 
 
@@ -394,6 +489,7 @@ class OutboxWorker:
                 f"{self.embedding_dimensions}."
             )
 
+        index_metadata = self._secondary_metadata(memory)
         metadata = {
             "memory_id": memory_id,
             "user_id": memory["user_id"],
@@ -426,8 +522,22 @@ class OutboxWorker:
             ),
             "source_speaker": (memory.get("source") or {}).get("speaker"),
             "source_type": (memory.get("source") or {}).get("source_type"),
+            "typed_details_json": json.dumps(
+                {
+                    key: memory[key]
+                    for key in (
+                        "episodic_details",
+                        "semantic_details",
+                        "procedural_details",
+                    )
+                    if memory.get(key) is not None
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                default=self._json_default,
+            ),
             "metadata_json": json.dumps(
-                memory.get("metadata") or {},
+                index_metadata,
                 sort_keys=True,
                 separators=(",", ":"),
                 default=self._json_default,
@@ -466,6 +576,17 @@ class OutboxWorker:
         raise TypeError(
             f"Unsupported metadata value for index serialization: {type(value).__name__}"
         )
+
+    @staticmethod
+    def _secondary_metadata(memory: dict) -> dict:
+        metadata = memory.get("metadata") or {}
+        if not isinstance(metadata, dict):
+            raise TypeError("Memory metadata must be a dictionary.")
+        return {
+            key: value
+            for key, value in metadata.items()
+            if key != "memory_type_history"
+        }
 
     # --------------------------------------------------------
     # Neo4j
@@ -528,6 +649,61 @@ class OutboxWorker:
         updated_at = memory.get("updated_at")
         timespan = memory.get("timespan") or {}
         source = memory.get("source") or {}
+        episodic = memory.get("episodic_details")
+        procedural = memory.get("procedural_details")
+        typed = None
+        if isinstance(episodic, dict):
+            typed = {
+                "kind": "episodic",
+                "event_key": (
+                    f"{episodic['event_id']}:{memory['memory_id']}"
+                    if episodic.get("event_id")
+                    else str(memory["memory_id"])
+                ),
+                "event_id": episodic.get("event_id"),
+                "location": episodic.get("location"),
+                "outcome": episodic.get("outcome"),
+                "context": episodic.get("context"),
+                "participants": [
+                    str(value).strip().lower()
+                    for value in episodic.get("participants", [])
+                    if str(value).strip()
+                ],
+                "actions": [
+                    dict(action)
+                    for action in episodic.get("actions", [])
+                    if isinstance(action, dict)
+                ],
+            }
+        elif isinstance(procedural, dict):
+            procedure_key = str(
+                f"{procedural['procedure_id']}:{memory['memory_id']}"
+                if procedural.get("procedure_id")
+                else memory["memory_id"]
+            )
+            typed = {
+                "kind": "procedural",
+                "procedure_key": procedure_key,
+                "procedure_id": procedural.get("procedure_id"),
+                "name": procedural.get("name"),
+                "purpose": procedural.get("purpose"),
+                "status": procedural.get("status", "unknown"),
+                "version": procedural.get("version") or 1,
+                "steps": [
+                    dict(step)
+                    for step in procedural.get("steps", [])
+                    if isinstance(step, dict)
+                ],
+            }
+        typed_details = {
+            key: memory[key]
+            for key in (
+                "episodic_details",
+                "semantic_details",
+                "procedural_details",
+            )
+            if memory.get(key) is not None
+        }
 
         return {
             "user_id": memory["user_id"],
@@ -552,7 +728,13 @@ class OutboxWorker:
             "source_speaker": source.get("speaker"),
             "source_type": source.get("source_type"),
             "metadata_json": json.dumps(
-                memory.get("metadata") or {},
+                cls._secondary_metadata(memory),
+                sort_keys=True,
+                separators=(",", ":"),
+                default=cls._json_default,
+            ),
+            "typed_details_json": json.dumps(
+                typed_details,
                 sort_keys=True,
                 separators=(",", ":"),
                 default=cls._json_default,
@@ -560,6 +742,7 @@ class OutboxWorker:
             "updated_at": updated_at.isoformat() if updated_at else None,
             "entities": list(entities.values()),
             "relationships": relationships,
+            "typed": typed,
         }
 
     @staticmethod
@@ -574,11 +757,85 @@ class OutboxWorker:
             return
 
         tx.run(Q_REMOVE_RELATIONSHIPS, **scope).consume()
+        tx.run(
+            Q_DELETE_ORPHAN_TYPED_NODES,
+            user_id=params["user_id"],
+        ).consume()
 
         if params["entities"]:
             tx.run(
                 Q_LINK_ENTITIES, **scope, entities=params["entities"]
             ).consume()
+
+        typed = params.get("typed")
+        if typed and typed["kind"] == "episodic":
+            tx.run(
+                Q_LINK_EVENT,
+                **scope,
+                event_key=typed["event_key"],
+                event_id=typed["event_id"],
+                location=typed["location"],
+                outcome=typed["outcome"],
+                context=typed["context"],
+                timespan_start=params["timespan_start"],
+                timespan_end=params["timespan_end"],
+            ).consume()
+            for action in typed["actions"]:
+                tx.run(
+                    Q_LINK_EVENT_ACTION,
+                    **scope,
+                    event_key=typed["event_key"],
+                    order=action["order"],
+                    action=action["action"],
+                    actor=action.get("actor"),
+                    event_time=action.get("event_time"),
+                ).consume()
+            for participant_key in typed["participants"]:
+                tx.run(
+                    Q_LINK_EVENT_PARTICIPANT,
+                    **scope,
+                    event_key=typed["event_key"],
+                    participant_key=participant_key,
+                ).consume()
+        elif typed and typed["kind"] == "procedural":
+            tx.run(
+                Q_LINK_PROCEDURE,
+                **scope,
+                procedure_key=typed["procedure_key"],
+                procedure_id=typed["procedure_id"],
+                name=typed["name"],
+                purpose=typed["purpose"],
+                status=typed["status"],
+                version=typed["version"],
+            ).consume()
+            previous_order = None
+            for step in typed["steps"]:
+                step_order = step["order"]
+                tx.run(
+                    Q_LINK_PROCEDURE_STEP,
+                    **scope,
+                    procedure_key=typed["procedure_key"],
+                    order=step_order,
+                    action=step["action"],
+                    condition=step.get("condition"),
+                    expected_output=step.get("expected_output"),
+                    failure_handling=step.get("failure_handling"),
+                    alternatives_json=json.dumps(
+                        step.get("alternatives") or [],
+                        sort_keys=True,
+                        separators=(",", ":"),
+                        default=OutboxWorker._json_default,
+                    ),
+                ).consume()
+                if previous_order is not None:
+                    tx.run(
+                        Q_LINK_NEXT_PROCEDURE_STEP,
+                        **scope,
+                        procedure_key=typed["procedure_key"],
+                        previous_order=previous_order,
+                        order=step_order,
+                    ).consume()
+                previous_order = step_order
 
         for relationship in params["relationships"]:
             predicate = relationship["predicate"]
@@ -615,6 +872,10 @@ class OutboxWorker:
             tx.run(
                 Q_DELETE_ORPHAN_ENTITIES, user_id=user_id, keys=keys
             ).consume()
+        tx.run(
+            Q_DELETE_ORPHAN_TYPED_NODES,
+            user_id=user_id,
+        ).consume()
 
     def _sync_neo4j(self, row: dict, memory: dict | None):
         user_id = row["user_id"]
@@ -794,7 +1055,7 @@ def build_worker(stop_event: threading.Event | None = None) -> OutboxWorker:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="instant_memory outbox worker")
     parser.add_argument("--backfill", action="store_true",
-                        help="queue all active memories for sync, then exit")
+                        help="queue all MongoDB memories for reconciliation, then exit")
     parser.add_argument("--user-id", help="limit --backfill to one user")
     parser.add_argument("--retry-failed", action="store_true",
                         help="requeue rows that exhausted their retries, then exit")

@@ -25,6 +25,11 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 import requests
 from pymongo.errors import DuplicateKeyError, OperationFailure
 from instant_memory.schema import MemorySchema
+from instant_memory.memory_type_utils import (
+    compare_type_details,
+    merge_type_details,
+    canonical_type_identity,
+)
 
 logger = logging.getLogger("instant_memory.deduplication")
 
@@ -34,7 +39,6 @@ REVIEW_QUEUE_COOLDOWN = timedelta(hours=1)
 REVIEW_SKIP_DELAY = timedelta(hours=24)
 REVIEW_ANSWER_TIMEOUT = timedelta(seconds=30)
 REVIEW_USAGE_WINDOW = timedelta(days=30)
-REVIEW_USAGE_THRESHOLD = 3
 
 
 def utc_now() -> datetime:
@@ -140,6 +144,8 @@ class EvidenceRecord:
     correction_scope_matches: bool = False
     mergeable_periods: bool = False
     complementary_relationships: bool = False
+    memory_type_match: bool = True
+    type_relation: str = "generic"
 
 
 @dataclass(frozen=True)
@@ -429,6 +435,9 @@ class JevClient:
 
 def _fingerprint(memory: MemorySchema, revision: int = 1) -> MemoryFingerprint:
     canonical = {
+        "memory_type_identity": canonical_type_identity(
+            memory.model_dump(mode="python")
+        ),
         "category": _normalise(memory.category),
         "content": _normalise(memory.content),
         "timespan": {
@@ -1959,6 +1968,52 @@ class DeduplicationEngine:
                 "later": 0.0,
                 "historical": 0.0,
             }[temporal_evaluation.relation]
+            typed_relation = compare_type_details(
+                incoming.model_dump(mode="python"),
+                other.raw,
+            )
+            type_match = typed_relation not in {"type_mismatch", "distinct"}
+            if not type_match:
+                identity = 0.0
+                structural = 0.0
+                contradiction = ContradictionResult(
+                    False,
+                    True,
+                    "memory types or event/procedure identities differ",
+                )
+                temporal_score = 0.0
+                mergeable_periods = False
+                complementary_relationships = False
+            elif typed_relation == "duplicate":
+                identity = 1.0
+                structural = 1.0
+                contradiction = ContradictionResult(
+                    False, True, "same typed memory details"
+                )
+            elif typed_relation in {
+                "event_extension",
+                "procedure_update",
+                "semantic_update",
+            }:
+                identity = 0.0
+                semantic = max(semantic, 0.85)
+                structural = 1.0
+                contradiction = ContradictionResult(
+                    False, True, "compatible type-specific detail change"
+                )
+            elif typed_relation == "conflict":
+                identity = 0.0
+                semantic = max(semantic, 0.85)
+                structural = 1.0
+                contradiction = ContradictionResult(
+                    True,
+                    False,
+                    "the same event or procedure has conflicting ordered details",
+                    "typed_structure",
+                )
+                mergeable_periods = False
+            if typed_relation != "generic":
+                reasons.append(f"type-specific comparison: {typed_relation}")
             records.append(EvidenceRecord(
                 other.memory_id, identity, semantic, structural, temporal_score,
                 1.0, contradiction.detected, tuple(reasons),
@@ -1977,10 +2032,15 @@ class DeduplicationEngine:
                 correction_scope_matches,
                 mergeable_periods,
                 complementary_relationships,
+                type_match,
+                typed_relation,
             ))
         ambiguous = any(
-            r.contradiction
-            or 0.35 <= r.semantic < 0.80
+            r.memory_type_match
+            and (
+                r.contradiction
+                or 0.35 <= r.semantic < 0.80
+            )
             for r in records
         )
         return EvidenceEvaluation(incoming.memory_id, tuple(records), ambiguous)
@@ -2166,8 +2226,27 @@ class DeduplicationEngine:
         return ContradictionResult(False, True, "no conflicting relationship values")
 
     def _decide(self, incoming: MemorySchema, evaluation: EvidenceEvaluation) -> DeduplicationDecision:
-        records = evaluation.records
+        records = tuple(
+            record
+            for record in evaluation.records
+            if record.memory_type_match
+        )
         exact = next((r for r in records if r.identity == 1.0), None)
+        typed_conflict = next(
+            (r for r in records if r.type_relation == "conflict"),
+            None,
+        )
+        event_extension = next(
+            (r for r in records if r.type_relation == "event_extension"),
+            None,
+        )
+        typed_update = next(
+            (
+                r for r in records
+                if r.type_relation in {"procedure_update", "semantic_update"}
+            ),
+            None,
+        )
         mergeable_periods = next(
             (r for r in records if r.mergeable_periods),
             None,
@@ -2176,6 +2255,38 @@ class DeduplicationEngine:
         if exact:
             action, confidence, explanation = Operation.NO_OP, 1.0, "incoming fingerprint is already represented"
             target = exact.candidate_id
+        elif typed_conflict:
+            target = typed_conflict.candidate_id
+            if typed_conflict.explicit_correction:
+                action = Operation.UPDATE
+                confidence = max(0.90, min(0.99, incoming.confidence))
+                explanation = (
+                    "the incoming explicit correction replaces conflicting "
+                    "typed event or procedure details"
+                )
+            else:
+                action = Operation.NEEDS_REVIEW
+                confidence = max(0.50, min(0.79, typed_conflict.semantic))
+                explanation = (
+                    "the same event or procedure has conflicting details; "
+                    "preserve both versions pending review"
+                )
+        elif event_extension:
+            action = Operation.MERGE
+            confidence = max(0.85, min(0.99, event_extension.semantic))
+            explanation = (
+                "new details extend the same identified event; merge the "
+                "event details while retaining the source evidence"
+            )
+            target = event_extension.candidate_id
+        elif typed_update:
+            action = Operation.UPDATE
+            confidence = max(0.85, min(0.99, typed_update.semantic))
+            explanation = (
+                "the same semantic assertion or identified procedure has "
+                "new type-specific details"
+            )
+            target = typed_update.candidate_id
         elif mergeable_periods:
             action = Operation.MERGE
             confidence = 0.95
@@ -2318,6 +2429,7 @@ class DeduplicationEngine:
 
     def process(self, memory: MemorySchema | Mapping[str, Any]) -> dict[str, Any]:
         validated = memory if isinstance(memory, MemorySchema) else MemorySchema.model_validate(memory)
+        validated.validate_for_ingestion()
         if validated.source.timestamp is None:
             validated = validated.model_copy(
                 update={
@@ -2616,11 +2728,6 @@ class DeduplicationEngine:
                     )
                 if needs_manual_review:
                     created_at = utc_now()
-                    review_record = {
-                        "user_id": validated.user_id,
-                        "memory_id": validated.memory_id,
-                        "existing_memory_id": decision.target_memory_id,
-                    }
                     self.reviews.insert_one({
                         "review_id": operation_id,
                         "user_id": validated.user_id,
@@ -2641,12 +2748,7 @@ class DeduplicationEngine:
                         "jev_confidence": jev_confidence,
                         "conflict_resolution": conflict_resolution,
                         "created_at": created_at,
-                        "next_prompt_at": self._initial_review_due_at(
-                            validated.user_id,
-                            review_record,
-                            created_at,
-                            session=session,
-                        ),
+                        "next_prompt_at": created_at,
                     }, **session_options)
                     result["review_id"] = operation_id
                 elif automatic_review_resolution:
@@ -2972,7 +3074,13 @@ class DeduplicationEngine:
         } and (
             target_evidence is None or target_evidence.contradiction
         ):
-            return False, "update or merge target has contradictory evidence"
+            if not (
+                decision.operation == Operation.UPDATE.value
+                and target_evidence is not None
+                and target_evidence.type_relation == "conflict"
+                and target_evidence.explicit_correction
+            ):
+                return False, "update or merge target has contradictory evidence"
         if decision.operation == Operation.MERGE.value and (
             target_evidence is None
             or target_evidence.structural <= 0
@@ -3567,6 +3675,65 @@ class DeduplicationEngine:
             }
             quality_snapshot["recorded_at"] = utc_now()
             metadata = {**previous_metadata, **metadata}
+            typed_key = {
+                "episodic": "episodic_details",
+                "semantic": "semantic_details",
+                "procedural": "procedural_details",
+            }.get(str(document.get("memory_type")))
+            if typed_key:
+                previous_details = previous.get(typed_key)
+                incoming_details = document.get(typed_key)
+                target_evidence = next(
+                    (
+                        record for record in decision.evidence
+                        if record.candidate_id == decision.target_memory_id
+                    ),
+                    None,
+                )
+                if isinstance(previous_details, Mapping):
+                    type_history = metadata.setdefault(
+                        "memory_type_history", []
+                    )
+                    if not isinstance(type_history, list):
+                        raise TypeError(
+                            "metadata.memory_type_history must be a list."
+                        )
+                    type_history.append({
+                        "revision": int(previous.get("revision", 1)),
+                        "memory_type": document.get("memory_type"),
+                        "details": dict(previous_details),
+                        "source": dict(previous.get("source") or {}),
+                        "recorded_at": utc_now(),
+                    })
+                if (
+                    isinstance(previous_details, Mapping)
+                    and isinstance(incoming_details, Mapping)
+                    and target_evidence is not None
+                    and target_evidence.type_relation in {
+                        "event_extension",
+                        "procedure_update",
+                        "semantic_update",
+                    }
+                ):
+                    document[typed_key] = merge_type_details(
+                        str(document["memory_type"]),
+                        previous,
+                        document,
+                    )
+                elif (
+                    typed_key == "procedural_details"
+                    and isinstance(incoming_details, Mapping)
+                    and target_evidence is not None
+                    and target_evidence.type_relation == "conflict"
+                ):
+                    corrected_details = dict(incoming_details)
+                    corrected_details["version"] = max(
+                        int(previous_details.get("version") or 1) + 1
+                        if isinstance(previous_details, Mapping)
+                        else 1,
+                        int(incoming_details.get("version") or 1),
+                    )
+                    document[typed_key] = corrected_details
             metadata["quality_history"] = [
                 *previous_quality_history,
                 quality_snapshot,
@@ -3585,6 +3752,15 @@ class DeduplicationEngine:
                 "recorded_at": utc_now(),
             }
             document["metadata"] = metadata
+            fingerprint_input = {
+                key: value
+                for key, value in document.items()
+                if key in MemorySchema.model_fields
+            }
+            document["fingerprint"] = _fingerprint(
+                MemorySchema.model_validate(fingerprint_input),
+                revision=int(document["revision"]),
+            ).value
             self._set_journal_desired_state(
                 operation_id,
                 (document,),
@@ -3698,20 +3874,41 @@ class DeduplicationEngine:
         if review.get("status") == "pending":
             created_at = review.get("created_at")
             if isinstance(created_at, datetime):
-                compacted_review = dict(review)
-                compacted_review.update(updates)
-                due_at = self._initial_review_due_at(
-                    user_id,
-                    compacted_review,
-                    created_at,
-                )
                 current_due = review.get("next_prompt_at")
-                if isinstance(current_due, datetime):
+                has_been_prompted = bool(review.get("last_prompted_at"))
+                has_defer_count = any(
+                    review.get(field, 0)
+                    for field in (
+                        "skip_count",
+                        "expired_prompt_count",
+                        "invalid_other_count",
+                    )
+                )
+                if not has_been_prompted and not has_defer_count:
+                    updates["next_prompt_at"] = created_at
+                elif isinstance(current_due, datetime):
                     if current_due.tzinfo is None:
                         current_due = current_due.replace(tzinfo=timezone.utc)
-                    updates["next_prompt_at"] = max(current_due, due_at)
+                    updates["next_prompt_at"] = max(current_due, created_at)
                 elif current_due is None:
-                    updates["next_prompt_at"] = due_at
+                    updates["next_prompt_at"] = created_at
+                if review.get("skip_count") and self._review_is_priority(review):
+                    last_prompted = review.get("last_prompted_at")
+                    if isinstance(last_prompted, datetime):
+                        if last_prompted.tzinfo is None:
+                            last_prompted = last_prompted.replace(
+                                tzinfo=timezone.utc
+                            )
+                        priority_due = last_prompted + REVIEW_QUEUE_COOLDOWN
+                        current_due = updates.get(
+                            "next_prompt_at",
+                            review.get("next_prompt_at"),
+                        )
+                        if (
+                            isinstance(current_due, datetime)
+                            and current_due > priority_due
+                        ):
+                            updates["next_prompt_at"] = priority_due
         if not updates and not unsets:
             return False
         update: dict[str, Any] = {}
@@ -3785,19 +3982,13 @@ class DeduplicationEngine:
             }, **_session_kwargs(session))
         )
 
-    def _review_is_priority(
-        self,
-        review: Mapping[str, Any],
-        *,
-        session: Any | None = None,
-    ) -> bool:
+    def _review_is_priority(self, review: Mapping[str, Any]) -> bool:
         facts = [
             fact for fact in (
-                self._review_memory_document(review, session=session),
+                self._review_memory_document(review),
                 self._review_memory_document(
                     review,
                     existing=True,
-                    session=session,
                 ),
             )
             if fact
@@ -3807,48 +3998,9 @@ class DeduplicationEngine:
                 importance = float(fact.get("importance", 0.0))
             except (TypeError, ValueError):
                 continue
-            memory_id = fact.get("memory_id")
-            if (
-                importance > 0.8
-                and isinstance(memory_id, str)
-                and self._memory_use_count(
-                    str(review.get("user_id", "")),
-                    memory_id,
-                    session=session,
-                ) >= REVIEW_USAGE_THRESHOLD
-            ):
+            if importance > 0.8:
                 return True
         return False
-
-    def _initial_review_due_at(
-        self,
-        user_id: str,
-        review: Mapping[str, Any],
-        created_at: datetime,
-        *,
-        session: Any | None = None,
-    ) -> datetime:
-        candidate = dict(review)
-        candidate["user_id"] = user_id
-        if self._review_is_priority(candidate, session=session):
-            return created_at
-        schedule = self.review_schedule.find_one(
-            {"user_id": user_id},
-            **_session_kwargs(session),
-        ) or {}
-        last_prompted = schedule.get("last_prompted_at")
-        if isinstance(last_prompted, str):
-            try:
-                last_prompted = datetime.fromisoformat(
-                    last_prompted.replace("Z", "+00:00")
-                )
-            except ValueError:
-                last_prompted = None
-        if not isinstance(last_prompted, datetime):
-            return created_at
-        if last_prompted.tzinfo is None:
-            last_prompted = last_prompted.replace(tzinfo=timezone.utc)
-        return max(created_at, last_prompted + REVIEW_QUEUE_COOLDOWN)
 
     def next_due_review(self, user_id: str) -> dict[str, Any] | None:
         now = utc_now()
@@ -3901,21 +4053,6 @@ class DeduplicationEngine:
         ]
         if priority_due:
             return self._hydrate_review(min(priority_due, key=created_at_key))
-
-        schedule = self.review_schedule.find_one({"user_id": user_id}) or {}
-        last_prompted = schedule.get("last_prompted_at")
-        if isinstance(last_prompted, str):
-            try:
-                last_prompted = datetime.fromisoformat(
-                    last_prompted.replace("Z", "+00:00")
-                )
-            except ValueError:
-                last_prompted = None
-        if isinstance(last_prompted, datetime):
-            if last_prompted.tzinfo is None:
-                last_prompted = last_prompted.replace(tzinfo=timezone.utc)
-            if now < last_prompted + REVIEW_QUEUE_COOLDOWN:
-                return None
         return self._hydrate_review(min(due, key=created_at_key))
 
     def _hydrate_review(self, review: Mapping[str, Any]) -> dict[str, Any]:
@@ -3942,22 +4079,6 @@ class DeduplicationEngine:
         }))
         if not reviews:
             return maximum_seconds
-        schedule = self.review_schedule.find_one({"user_id": user_id}) or {}
-        last_prompted = schedule.get("last_prompted_at")
-        if isinstance(last_prompted, str):
-            try:
-                last_prompted = datetime.fromisoformat(
-                    last_prompted.replace("Z", "+00:00")
-                )
-            except ValueError:
-                last_prompted = None
-        cooldown_ends = (
-            last_prompted + REVIEW_QUEUE_COOLDOWN
-            if isinstance(last_prompted, datetime)
-            else now
-        )
-        if isinstance(cooldown_ends, datetime) and cooldown_ends.tzinfo is None:
-            cooldown_ends = cooldown_ends.replace(tzinfo=timezone.utc)
 
         due_times: list[datetime] = []
         for review in reviews:
@@ -3973,10 +4094,7 @@ class DeduplicationEngine:
                 next_prompt = now
             if next_prompt.tzinfo is None:
                 next_prompt = next_prompt.replace(tzinfo=timezone.utc)
-            if self._review_is_priority(review):
-                due_times.append(next_prompt)
-            else:
-                due_times.append(max(next_prompt, cooldown_ends))
+            due_times.append(next_prompt)
         seconds = max(0.0, (min(due_times) - now).total_seconds())
         return min(seconds, maximum_seconds)
 
@@ -4046,7 +4164,12 @@ class DeduplicationEngine:
         if review is None:
             raise ValueError("No pending review with that id for this user.")
         now = utc_now()
-        next_prompt_at = now + REVIEW_SKIP_DELAY
+        delay = (
+            REVIEW_QUEUE_COOLDOWN
+            if self._review_is_priority(review)
+            else REVIEW_SKIP_DELAY
+        )
+        next_prompt_at = now + delay
         self.reviews.update_one(
             {
                 "review_id": review_id,
@@ -4433,14 +4556,7 @@ class DeduplicationEngine:
                             ],
                         },
                         "created_at": now,
-                        "next_prompt_at": self._initial_review_due_at(
-                            user_id,
-                            {
-                                "memory_id": incoming_id,
-                                "existing_memory_id": existing_id,
-                            },
-                            now,
-                        ),
+                        "next_prompt_at": now,
                     }
                     self.reviews.insert_one(review)
                     if self._resolve_legacy_review_with_jev(
@@ -5518,8 +5634,8 @@ class DeduplicationEngine:
         return {"user_id": user_id, "rows": len(rows), "pending": pending}
 
     def reindex_all(self, user_id: str | None = None) -> int:
-        """Queue active MongoDB memories for idempotent downstream synchronization."""
-        query: dict[str, Any] = {"status": "active"}
+        """Queue every MongoDB memory for idempotent downstream reconciliation."""
+        query: dict[str, Any] = {}
         if user_id is not None:
             if not user_id.strip():
                 raise ValueError("user_id cannot be empty.")
@@ -5533,13 +5649,18 @@ class DeduplicationEngine:
                 logger.warning("Skipping malformed memory during reindex")
                 continue
             now = utc_now()
+            operation = (
+                "upsert"
+                if memory.get("status", "active") == "active"
+                else "delete"
+            )
             self.outbox.update_one(
                 {"user_id": owner, "memory_id": memory_id},
                 {
                     "$set": {
                         "user_id": owner,
                         "memory_id": memory_id,
-                        "operation": "upsert",
+                        "operation": operation,
                         "updated_at": now,
                         "pinecone.status": "pending",
                         "pinecone.attempts": 0,

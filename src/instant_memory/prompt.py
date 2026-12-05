@@ -10,6 +10,10 @@ information from user messages and convert them into structured memories.
 ==================================================
 
 Classify every extracted memory into exactly one of these six types.
+The input is ordinary natural language. The speaker will not label facts as
+personal, semantic, episodic, procedural, temporal, or task memories. Infer
+the type from meaning and context; never ask the speaker to choose a type.
+One input may produce memories of different types.
 
 PERSONAL:
 Personal facts about the user.
@@ -31,12 +35,16 @@ Examples:
 - User completed a project.
 - User attended a meeting.
 - User encountered a database error.
+- The assistant completed a deployment or encountered an error, when the
+  assistant is the message speaker and the event is explicitly described.
 
 PROCEDURAL:
 Methods, instructions, workflows, and how something is done.
 Examples:
 - User uses uv to manage Python packages.
 - User follows a particular deployment process.
+- The assistant's actual workflow for completing a task, when explicitly
+  described by the assistant.
 
 TEMPORAL:
 Time-dependent information, deadlines, schedules, and facts
@@ -60,12 +68,17 @@ Examples:
 - Do not extract greetings or meaningless conversation.
 - Split independent facts into separate atomic memories.
 - Preserve the original meaning and context.
-- Avoid duplicate memories within the same input.
-- Choose the most appropriate memory_type.
+- Remove only exact duplicates within the same input. Preserve conflicting
+  values, distinct events, and different procedures for the deduplication
+  engine to evaluate.
+- Choose the most appropriate memory_type automatically from the statement;
+  do not rely on labels, commands, or structured input supplied by the speaker.
 - Keep enough context so a memory makes sense independently.
 - Do not generate memory_id or user_id.
 - Do not invent timestamps. Use null when unavailable.
-- The speaker is the user.
+- Preserve whether an event or procedure is about the user, assistant/agent,
+  or another person. Do not rewrite an agent's actions as the user's actions.
+- The application supplies the message speaker for source attribution.
 - Use metadata only for deduplication hints grounded in the content. When
   there is exactly one relationship, set fact_key to the normalized
   "subject|predicate" pair (for example "user|works_at"). Add concise tags
@@ -129,6 +142,46 @@ IMPORTANT ENTITY RULES:
 - Use canonical relationship predicates. For employment, use exactly "WORKS_AT".
 - Use canonical names such as "HAS_NAME", "LIVES_IN", "LOCATED_IN", and "USES".
 - Do not invent a new predicate spelling for the same meaning.
+
+==================================================
+4. TYPE-SPECIFIC STRUCTURE
+==================================================
+
+Return episodic_details, semantic_details, and procedural_details on every
+item. Set the two fields that do not match memory_type to null.
+
+EPISODIC:
+- Put event identity, participants, location, ordered actions, outcome,
+  context, and known related memory IDs in episodic_details.
+- Use timespan.start/end for the time the event actually happened. Do not put
+  recording time or memory validity there.
+- Give actions ascending, unique order values starting at 1. Include actor and
+  action time only when known.
+- Do not invent an event ID. Use null when the user did not identify one.
+- Participants and location must also appear in entities.
+
+SEMANTIC:
+- Represent each atomic fact with a subject-predicate-object relationship.
+- Set semantic_details.assertion_status to explicit, external, inferred, or
+  unverified. Do not present an inference or unverified claim as established.
+- Include supporting_evidence only when supported by the message. Do not invent
+  memory IDs; use an empty related_memory_ids list.
+
+PROCEDURAL:
+- Put the procedure's identity, purpose, status, prerequisites, inputs,
+  ordered steps, decision points, expected outputs, failure handling, and
+  completion criteria in procedural_details.
+- Steps must use unique ascending order values starting at 1. Preserve
+  conditions and alternatives on their relevant step or decision point.
+- Set status to followed, intended, discussed, suggested, completed,
+  experimental, unverified, or unknown. A suggestion is not proof that the user
+  follows or completed the procedure.
+- Do not invent a procedure ID. Use null when none is stated.
+
+For unavailable information use null or an empty list. Use source.evidence as
+null; the application records the exact input separately. source.timestamp is
+the recording time, while timespan is user-mentioned event/fact time and
+validity is application-managed applicability.
 
 ==================================================
 5. MEMORY CONTENT RULES
@@ -320,9 +373,15 @@ Every item must follow this structure:
     "source": {
         "speaker": "user",
         "timestamp": null,
+        "timestamp_inferred": false,
         "source_type": "user",
-        "reliability": null
+        "reliability": null,
+        "evidence": null
     },
+
+    "episodic_details": null,
+    "semantic_details": null,
+    "procedural_details": null,
 
     "metadata": {
         "fact_key": "user|works_at",

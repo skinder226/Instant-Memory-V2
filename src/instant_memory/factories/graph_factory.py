@@ -235,10 +235,83 @@ class GraphFactory:
             "is_current": validity.get("is_current")
         }
 
+        typed_nodes = []
+        typed_relationships = []
+        episodic = memory.get("episodic_details")
+        if isinstance(episodic, dict):
+            if memory.get("memory_type") != "episodic":
+                raise ValueError(
+                    "episodic_details require memory_type='episodic'."
+                )
+            event_key = (
+                f"{episodic['event_id']}:{memory_id}"
+                if episodic.get("event_id")
+                else memory_id
+            )
+            typed_nodes.append({
+                "label": "Event",
+                "user_id": user_id,
+                "event_key": event_key,
+                "event_id": episodic.get("event_id"),
+                "location": episodic.get("location"),
+                "outcome": episodic.get("outcome"),
+                "context": episodic.get("context"),
+                "participants": list(episodic.get("participants") or []),
+                "actions": list(episodic.get("actions") or []),
+            })
+            typed_relationships.append({
+                "type": "DESCRIBES_EVENT",
+                "memory_id": memory_id,
+                "event_key": event_key,
+            })
+        procedural = memory.get("procedural_details")
+        if isinstance(procedural, dict):
+            if memory.get("memory_type") != "procedural":
+                raise ValueError(
+                    "procedural_details require memory_type='procedural'."
+                )
+            procedure_key = (
+                f"{procedural['procedure_id']}:{memory_id}"
+                if procedural.get("procedure_id")
+                else memory_id
+            )
+            typed_nodes.append({
+                "label": "Procedure",
+                "user_id": user_id,
+                "procedure_key": procedure_key,
+                "procedure_id": procedural.get("procedure_id"),
+                "name": procedural.get("name"),
+                "purpose": procedural.get("purpose"),
+                "status": procedural.get("status", "unknown"),
+                "version": procedural.get("version") or 1,
+            })
+            typed_relationships.append({
+                "type": "DESCRIBES_PROCEDURE",
+                "memory_id": memory_id,
+                "procedure_key": procedure_key,
+            })
+            for step in procedural.get("steps") or []:
+                if not isinstance(step, dict):
+                    raise TypeError("Procedural steps must be dictionaries.")
+                typed_nodes.append({
+                    "label": "ProcedureStep",
+                    "user_id": user_id,
+                    "procedure_key": procedure_key,
+                    **step,
+                })
+                typed_relationships.append({
+                    "type": "HAS_STEP",
+                    "memory_id": memory_id,
+                    "procedure_key": procedure_key,
+                    "order": step.get("order"),
+                })
+
         return {
             "memory": graph_memory,
             "entities": graph_entities,
-            "relationships": graph_relationships
+            "relationships": graph_relationships,
+            "typed_nodes": typed_nodes,
+            "typed_relationships": typed_relationships,
         }
 
     @classmethod

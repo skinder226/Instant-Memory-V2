@@ -77,10 +77,12 @@ def extracted(content: str, *, category: str = "Personal"):
 
 def test_extraction_parses_json_array(monkeypatch):
     payload = [extracted("The user likes Python.")]
+    system_prompts = []
 
     class FakeExtractor:
         @staticmethod
-        def invoke(_messages):
+        def invoke(messages):
+            system_prompts.append(messages[0]["content"])
             return SimpleNamespace(content=json.dumps(payload))
 
     monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
@@ -89,6 +91,36 @@ def test_extraction_parses_json_array(monkeypatch):
 
     assert len(result) == 1
     assert result[0]["content"] == "The user likes Python."
+    assert "the type from meaning and context" in system_prompts[0].casefold()
+    assert "The input was supplied by the user" in system_prompts[0]
+
+
+def test_extraction_uses_agent_speaker_context_without_type_argument(monkeypatch):
+    payload = [extracted("The assistant deployed the service.")]
+    system_prompts = []
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(messages):
+            system_prompts.append(messages[0]["content"])
+            return SimpleNamespace(content=json.dumps(payload))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories(
+        "I deployed the service.",
+        speaker="assistant",
+    )
+
+    assert result == payload
+    assert "First-person references refer to the assistant/agent" in (
+        system_prompts[0]
+    )
+
+
+def test_extraction_rejects_unsupported_speaker():
+    with pytest.raises(ValueError, match="speaker"):
+        extract_memories("A normal sentence.", speaker="agent")
 
 
 def test_extraction_accepts_json_code_fence(monkeypatch):
@@ -184,7 +216,7 @@ def test_save_memory_uses_only_caller_supplied_source_reliability(monkeypatch):
     )
     monkeypatch.setattr(
         "instant_memory.save_mem.extract_memories",
-        lambda _input: [extracted_document],
+        lambda _input, *, speaker: [extracted_document],
     )
     captured = []
     monkeypatch.setattr(
