@@ -7,7 +7,7 @@ services can be unavailable.
 """
 
 from __future__ import annotations
-
+from rich import print
 import hashlib
 import json
 import logging
@@ -519,6 +519,7 @@ _SINGLE_VALUE_PREDICATES = {
     "HAS_ROLE",
     "LIVES_IN",
     "HAS_ADDRESS",
+    "HAS_AGE"
 }
 _MULTI_VALUE_PREDICATES = {
     "LIKES",
@@ -564,6 +565,7 @@ def normalize_relationship_predicate(predicate: str) -> str:
         "lives_at": "LIVES_IN",
         "live_at": "LIVES_IN",
         "lives_in": "LIVES_IN",
+        "has_age": "HAS_AGE",
         "located_at": "LOCATED_IN",
     }
     return aliases.get(value, value.upper())
@@ -1182,7 +1184,17 @@ class DeduplicationEngine:
                 partial_filter = {"idempotency_key": {"$type": "string"}}
                 existing_indexes = collection.index_information()
                 for name, details in existing_indexes.items():
-                    if tuple(details.get("key", {}).items()) != operation_index_keys:
+                    existing_key = details.get("key", [])
+
+                    try:
+                        existing_index_keys = tuple(
+                            (field, direction)
+                            for field, direction in existing_key
+                        )
+                    except (TypeError, ValueError):
+                        continue
+
+                    if existing_index_keys != operation_index_keys:
                         continue
                     if (
                         details.get("unique") is True
@@ -1893,22 +1905,21 @@ class DeduplicationEngine:
                 and same_relationship_fact
                 and incoming_extends_period
             )
-            identity = 1.0 if (
-                not periods_are_distinct
-                and not temporal_information_mismatches
-                and (
-                    incoming_period_is_contained
-                    or (
-                        not periods_differ
-                        and (
-                    _fingerprint(incoming).value == other.fingerprint.value
-                    or same_normalized_content
-                    or relationship_score >= 0.90
-                        )
-                    )
-                )
-            ) else 0.0
+
             contradiction = self._contradiction(incoming, other.raw)
+                
+            fingerprint_match = (
+                _fingerprint(incoming).value == other.fingerprint.value
+            )
+
+            identity = 1.0 if (
+                fingerprint_match
+                and not periods_are_distinct
+                and not temporal_information_mismatches
+                and not contradiction.detected
+            ) else 0.
+            
+            
             correction_scope_matches = any(
                 self._canonical_predicate(relation.predicate)
                 in _SINGLE_VALUE_PREDICATES
@@ -1934,8 +1945,20 @@ class DeduplicationEngine:
                 else None
             )
             reasons: list[str] = []
-            if identity:
+            if fingerprint_match:
                 reasons.append("exact fingerprint")
+
+            if identity and not fingerprint_match:
+                reasons.append("non-fingerprint identity match")
+            if relationship_score:
+                reasons.append(
+                    f"relationship similarity: {relationship_score:.3f}"
+                )
+
+            if contradiction.detected:
+                reasons.append(
+                    f"contradiction detected: {contradiction.conflict_type}"
+                )
             if structural:
                 reasons.append("same category")
             if same_fact_key:
@@ -1985,11 +2008,17 @@ class DeduplicationEngine:
                 mergeable_periods = False
                 complementary_relationships = False
             elif typed_relation == "duplicate":
-                identity = 1.0
                 structural = 1.0
-                contradiction = ContradictionResult(
-                    False, True, "same typed memory details"
-                )
+
+                if not contradiction.detected:
+                    identity = 1.0
+                    contradiction = ContradictionResult(
+                        False,
+                        True,
+                        "same typed memory details",
+                    )
+                else:
+                    identity = 0.0
             elif typed_relation in {
                 "event_extension",
                 "procedure_update",
@@ -2193,14 +2222,14 @@ class DeduplicationEngine:
                 value for value in old_values
                 if value[:2] == key
             ]
-            if key in old_relationships and not any(
-                SequenceMatcher(
-                    None,
-                    value[2],
-                    _normalise_entity(relation.object),
-                ).ratio() >= 0.80
+            incoming_object = _normalise_entity(relation.object)
+
+            same_object = any(
+                value[2] == incoming_object
                 for value in matching_objects
-            ):
+            )
+
+            if key in old_relationships and not same_object:
                 conflict_type = (
                     "single_valued"
                     if key[1] in _SINGLE_VALUE_PREDICATES
@@ -2231,7 +2260,13 @@ class DeduplicationEngine:
             for record in evaluation.records
             if record.memory_type_match
         )
-        exact = next((r for r in records if r.identity == 1.0), None)
+        exact = next(
+            (
+                r for r in records
+                if r.identity == 1.0 and not r.contradiction
+            ),
+            None,
+        )
         typed_conflict = next(
             (r for r in records if r.type_relation == "conflict"),
             None,
@@ -2521,6 +2556,42 @@ class DeduplicationEngine:
             candidates, errors = self._find_candidates(validated)
             evaluation = self._evaluate(validated, candidates)
             decision = self._decide(validated, evaluation)
+
+            print("\n--- DEDUP DEBUG ---")
+            print("Incoming content:", validated.content)
+            print("Incoming relationships:", [
+                r.model_dump() for r in validated.relationships
+            ])
+            print("Candidates:", len(candidates))
+
+            for candidate in candidates:
+                print({
+                    "candidate_id": candidate.memory.memory_id,
+                    "candidate_content": candidate.memory.content,
+                    "candidate_relationships": candidate.memory.raw.get("relationships"),
+                    "candidate_fingerprint": candidate.memory.fingerprint.value,
+                    "incoming_fingerprint": _fingerprint(validated).value,
+                    "same_fingerprint": (
+                        candidate.memory.fingerprint.value == _fingerprint(validated).value
+                    ),
+                })
+            for record in decision.evidence:
+                print({
+    "candidate_id": record.candidate_id,
+    "identity": record.identity,
+    "semantic": record.semantic,
+    "contradiction": record.contradiction,
+    "conflict_type": record.conflict_type,
+    "temporal_relation": record.temporal_relation,
+    "explicit_correction": record.explicit_correction,
+    "reasons": record.reasons,
+                })
+                
+
+            print("Final operation:", decision.operation)
+            print("Explanation:", decision.explanation)
+            print("--- END DEBUG ---\n")
+
             jev_confidence = None
             resolution_note = None
             if (

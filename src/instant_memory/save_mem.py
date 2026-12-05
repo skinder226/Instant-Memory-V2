@@ -392,6 +392,76 @@ def _is_relevant_review_correction(
     return relevant
 
 
+def _ensure_age_relationship(
+    memory: dict[str, Any],
+    speaker: str,
+) -> None:
+    """Recover an explicit user age relationship if extraction omitted it."""
+
+    if speaker != "user":
+        return
+
+    content = str(memory.get("content", ""))
+
+    match = re.search(
+        r"\b(?:my age is|i am|i'm|the user is|user is)"
+        r"\s+(\d{1,3})(?:\s+years?\s+old)?\b",
+        content,
+        re.IGNORECASE,
+    )
+
+    if not match:
+        return
+
+    age = int(match.group(1))
+
+    if not 0 <= age <= 130:
+        return
+
+    relationships = memory.setdefault("relationships", [])
+
+    if not isinstance(relationships, list):
+        return
+
+    if any(
+        isinstance(relation, dict)
+        and normalize_relationship_predicate(
+            str(relation.get("predicate", ""))
+        ) == "HAS_AGE"
+        for relation in relationships
+    ):
+        return
+
+    relationships.append({
+        "subject": "User",
+        "predicate": "HAS_AGE",
+        "object": str(age),
+    })
+
+    entities = memory.setdefault("entities", [])
+
+    if isinstance(entities, list):
+        if not any(
+            isinstance(entity, dict)
+            and str(entity.get("name", "")).casefold() == "user"
+            for entity in entities
+        ):
+            entities.append({
+                "name": "User",
+                "type": "Person",
+            })
+
+        if not any(
+            isinstance(entity, dict)
+            and str(entity.get("name", "")) == str(age)
+            for entity in entities
+        ):
+            entities.append({
+                "name": str(age),
+                "type": "Age",
+            })
+
+
 def _save_extracted_memories(
     user_id: str,
     user_input: str,
@@ -416,6 +486,9 @@ def _save_extracted_memories(
             continue
         try:
             memory = deepcopy(raw_memory)
+
+            _ensure_age_relationship(memory, speaker)
+
             relationships = memory.get("relationships", [])
             if isinstance(relationships, list):
                 for relationship in relationships:
@@ -474,6 +547,8 @@ def _save_extracted_memories(
                 "memory": raw_memory,
                 "error": repr(validation_error),
             })
+
+            print(f"[yellow]Raw extracted memory: {raw_memory}[/yellow]")
             if not quiet:
                 print(
                     "[bold red]Invalid extracted memory; failure details "

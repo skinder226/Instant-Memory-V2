@@ -140,6 +140,13 @@ IMPORTANT ENTITY RULES:
 - Use consistent entity names across entities and relationships.
 - For references such as "I", "me", "myself", or "the user", normalize the entity name to "User" and its type to "Person".
 - Use canonical relationship predicates. For employment, use exactly "WORKS_AT".
+- For an explicit age statement about the user, always create a
+  HAS_AGE relationship.
+- Normalize first-person user statements to subject "User".
+- Example: "My age is 19" must produce:
+  {"subject": "User", "predicate": "HAS_AGE", "object": "19"}
+- Include User as a Person entity.
+- Do not infer an age when no age is explicitly stated.
 - Use canonical names such as "HAS_NAME", "LIVES_IN", "LOCATED_IN", and "USES".
 - Do not invent a new predicate spelling for the same meaning.
 
@@ -149,6 +156,19 @@ IMPORTANT ENTITY RULES:
 
 Return episodic_details, semantic_details, and procedural_details on every
 item. Set the two fields that do not match memory_type to null.
+
+EPISODIC ACTION FIELD REQUIREMENTS:
+
+Every action must use exactly these fields:
+- order: integer, starting at 1, unique and ascending.
+- action: string describing what happened.
+- actor: person or entity performing the action, or null.
+- event_time: explicitly mentioned event time, or null.
+
+IMPORTANT:
+- The field name MUST be "event_time".
+- Never use "time", "timestamp", or "date" inside an action.
+- Do not add fields that are not defined in the schema.
 
 EPISODIC:
 - Put event identity, participants, location, ordered actions, outcome,
