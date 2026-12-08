@@ -20,7 +20,7 @@ import threading
 import time
 from copy import deepcopy
 from typing import Any
-
+from .memory_integrity_engine import MemoryIntegrityEngine
 from dotenv import load_dotenv
 from rapidfuzz import fuzz
 from rich import print
@@ -56,7 +56,7 @@ _background_stop = threading.Event()
 _background_thread: threading.Thread | None = None
 _background_lock = threading.Lock()
 logger = logging.getLogger(__name__)
-
+_integrity_engine = MemoryIntegrityEngine()
 
 def _is_windows_console() -> bool:
     return os.name == "nt"
@@ -391,101 +391,6 @@ def _is_relevant_review_correction(
                 break
     return relevant
 
-
-def _ensure_age_relationship(
-    memory: dict[str, Any],
-    speaker: str,
-) -> None:
-    """Ensure an explicitly stated user age has a matching relationship."""
-
-    if speaker != "user":
-        return
-
-    content = str(memory.get("content", ""))
-
-    match = re.search(
-        r"\b(?:my age is|i am|i'm|the user is|user is)"
-        r"\s+(\d{1,3})(?:\s+years?\s+old)?\b",
-        content,
-        re.IGNORECASE,
-    )
-
-    if not match:
-        return
-
-    age = int(match.group(1))
-
-    if not 0 <= age <= 130:
-        return
-
-    expected_age = str(age)
-
-    relationships = memory.setdefault("relationships", [])
-
-    if not isinstance(relationships, list):
-        return
-
-    age_relationships = []
-
-    for relationship in relationships:
-        if not isinstance(relationship, dict):
-            continue
-
-        predicate = normalize_relationship_predicate(
-            str(relationship.get("predicate", ""))
-        )
-
-        if (
-            predicate == "HAS_AGE"
-            and str(relationship.get("subject", "")).casefold() == "user"
-        ):
-            age_relationships.append(relationship)
-
-    if age_relationships:
-        # Correct the extracted relationship using explicit content.
-        age_relationships[0]["subject"] = "User"
-        age_relationships[0]["predicate"] = "HAS_AGE"
-        age_relationships[0]["object"] = expected_age
-
-        # Remove additional duplicate age relationships.
-        first = age_relationships[0]
-        relationships[:] = [
-            relation
-            for relation in relationships
-            if relation not in age_relationships[1:]
-        ]
-    else:
-        relationships.append({
-            "subject": "User",
-            "predicate": "HAS_AGE",
-            "object": expected_age,
-        })
-
-    entities = memory.setdefault("entities", [])
-
-    if not isinstance(entities, list):
-        return
-
-    if not any(
-        isinstance(entity, dict)
-        and str(entity.get("name", "")).casefold() == "user"
-        for entity in entities
-    ):
-        entities.append({
-            "name": "User",
-            "type": "Person",
-        })
-
-    if not any(
-        isinstance(entity, dict)
-        and str(entity.get("name", "")) == expected_age
-        for entity in entities
-    ):
-        entities.append({
-            "name": expected_age,
-            "type": "Age",
-        })
-
 def _save_extracted_memories(
     user_id: str,
     user_input: str,
@@ -511,15 +416,6 @@ def _save_extracted_memories(
         try:
             memory = deepcopy(raw_memory)
 
-            _ensure_age_relationship(memory, speaker)
-
-            relationships = memory.get("relationships", [])
-            if isinstance(relationships, list):
-                for relationship in relationships:
-                    if isinstance(relationship, dict):
-                        relationship["predicate"] = normalize_relationship_predicate(
-                            str(relationship.get("predicate", ""))
-                        )
             source = memory.get("source")
             if source is None:
                 source = {}
