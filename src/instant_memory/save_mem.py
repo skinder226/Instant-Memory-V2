@@ -430,17 +430,43 @@ def _save_extracted_memories(
             source.pop("reliability", None)
             if source_reliability is not None:
                 source["reliability"] = source_reliability
+
             if _is_explicit_correction(user_input):
                 metadata = memory.setdefault("metadata", {})
                 if isinstance(metadata, dict):
                     metadata["explicit_correction"] = True
+
+            # Run memory integrity checks and evidence-backed repairs.
+            integrity_result = _integrity_engine.process(
+                memory,
+                speaker=speaker,
+                evidence=user_input,
+            )
+
+            # Reject memories with blocking integrity problems.
+            if integrity_result.has_blocking_issues:
+                issue_codes = [
+                    issue["code"]
+                    for issue in integrity_result.issues
+                ]
+                raise ValueError(
+                    "Memory integrity validation failed: "
+                    + ", ".join(issue_codes)
+                )
+
+            # Continue with the inspected and repaired memory.
+            memory = integrity_result.memory
+
             if not isinstance(memory.get("content"), str) or not memory["content"].strip():
                 raise ValueError("Extracted memory content must not be empty.")
+
+            # Perform final Pydantic and ingestion validation.
             document = MemoryFactory.to_documents(
                 [memory],
                 user_id.strip(),
                 speaker,
             )[0]
+
             prepared.append((raw_memory, document, None))
         except Exception as exc:
             prepared.append((raw_memory, None, exc))
