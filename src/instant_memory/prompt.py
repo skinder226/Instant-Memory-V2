@@ -171,8 +171,18 @@ IMPORTANT:
 - Do not add fields that are not defined in the schema.
 
 EPISODIC:
+
 - Put event identity, participants, location, ordered actions, outcome,
   context, and known related memory IDs in episodic_details.
+
+TIMESPAN RULES:
+
+- Store event dates and periods only in the top-level timespan object.
+- Never put timespan inside episodic_details.
+- episodic_details must contain only fields defined by EpisodicDetailsSchema.
+- Use timespan.start and timespan.end for explicitly mentioned event dates.
+- If the event date is unknown, use null for both boundaries.
+- Never invent an event date.
 - Use timespan.start/end for the time the event actually happened. Do not put
   recording time or memory validity there.
 - Give actions ascending, unique order values starting at 1. Include actor and

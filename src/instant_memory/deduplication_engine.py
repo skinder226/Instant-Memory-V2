@@ -584,6 +584,37 @@ def _dedup_predicate(predicate: str) -> str:
     return value
 
 
+def _relationship_objects_equivalent(
+    predicate: str,
+    left: str,
+    right: str,
+) -> bool:
+    """Compare relationship objects conservatively."""
+
+    left_value = _normalise_entity(left)
+    right_value = _normalise_entity(right)
+
+    if not left_value or not right_value:
+        return False
+
+    if left_value == right_value:
+        return True
+
+    # Employment aliases can describe the same organization despite
+    # a minor extraction spelling error.
+    if predicate == "employment":
+        return (
+            SequenceMatcher(
+                None,
+                left_value,
+                right_value,
+            ).ratio() >= 0.92
+        )
+
+    return False
+
+
+
 def _month_end(year: int, month: int) -> date:
     return date(year, month, calendar.monthrange(year, month)[1])
 
@@ -1912,12 +1943,47 @@ class DeduplicationEngine:
                 _fingerprint(incoming).value == other.fingerprint.value
             )
 
-            identity = 1.0 if (
+            
+            employment_identity_match = any(
+                self._canonical_predicate(incoming_relation.predicate)
+                == "employment"
+                and self._canonical_predicate(
+                    str(existing_relation.get("predicate", ""))
+                ) == "employment"
+                and _normalise_entity(incoming_relation.subject)
+                == _normalise_entity(
+                    str(existing_relation.get("subject", ""))
+                )
+                and _relationship_objects_equivalent(
+                    "employment",
+                    incoming_relation.object,
+                    str(existing_relation.get("object", "")),
+                )
+                for incoming_relation in incoming.relationships
+                for existing_relation in other.raw.get("relationships", [])
+                if isinstance(existing_relation, Mapping)
+            )
+
+            identity_match = (
                 fingerprint_match
+                or (
+                    same_normalized_content
+                    and not periods_differ
+                )
+                or incoming_period_is_contained
+                or (
+                    employment_identity_match
+                    and not periods_differ
+                )
+            )
+
+            identity = 1.0 if (
+                identity_match
                 and not periods_are_distinct
                 and not temporal_information_mismatches
                 and not contradiction.detected
-            ) else 0.
+            ) else 0.0
+
             
             
             correction_scope_matches = any(
@@ -2027,9 +2093,14 @@ class DeduplicationEngine:
                 identity = 0.0
                 semantic = max(semantic, 0.85)
                 structural = 1.0
-                contradiction = ContradictionResult(
-                    False, True, "compatible type-specific detail change"
-                )
+
+                # Never erase a contradiction already detected from relationships.
+                if not contradiction.detected:
+                    contradiction = ContradictionResult(
+                        False,
+                        True,
+                        "compatible type-specific detail change",
+                    )
             elif typed_relation == "conflict":
                 identity = 0.0
                 semantic = max(semantic, 0.85)
@@ -2224,10 +2295,16 @@ class DeduplicationEngine:
             ]
             incoming_object = _normalise_entity(relation.object)
 
+            
             same_object = any(
-                value[2] == incoming_object
+                _relationship_objects_equivalent(
+                    key[1],
+                    value[2],
+                    incoming_object,
+                )
                 for value in matching_objects
             )
+
 
             if key in old_relationships and not same_object:
                 conflict_type = (
@@ -2272,13 +2349,18 @@ class DeduplicationEngine:
             None,
         )
         event_extension = next(
-            (r for r in records if r.type_relation == "event_extension"),
+            (
+                r for r in records
+                if r.type_relation == "event_extension"
+                and not r.contradiction
+            ),
             None,
         )
         typed_update = next(
             (
                 r for r in records
                 if r.type_relation in {"procedure_update", "semantic_update"}
+                and not r.contradiction
             ),
             None,
         )

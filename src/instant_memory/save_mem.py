@@ -396,7 +396,7 @@ def _ensure_age_relationship(
     memory: dict[str, Any],
     speaker: str,
 ) -> None:
-    """Recover an explicit user age relationship if extraction omitted it."""
+    """Ensure an explicitly stated user age has a matching relationship."""
 
     if speaker != "user":
         return
@@ -418,49 +418,73 @@ def _ensure_age_relationship(
     if not 0 <= age <= 130:
         return
 
+    expected_age = str(age)
+
     relationships = memory.setdefault("relationships", [])
 
     if not isinstance(relationships, list):
         return
 
-    if any(
-        isinstance(relation, dict)
-        and normalize_relationship_predicate(
-            str(relation.get("predicate", ""))
-        ) == "HAS_AGE"
-        for relation in relationships
-    ):
-        return
+    age_relationships = []
 
-    relationships.append({
-        "subject": "User",
-        "predicate": "HAS_AGE",
-        "object": str(age),
-    })
+    for relationship in relationships:
+        if not isinstance(relationship, dict):
+            continue
+
+        predicate = normalize_relationship_predicate(
+            str(relationship.get("predicate", ""))
+        )
+
+        if (
+            predicate == "HAS_AGE"
+            and str(relationship.get("subject", "")).casefold() == "user"
+        ):
+            age_relationships.append(relationship)
+
+    if age_relationships:
+        # Correct the extracted relationship using explicit content.
+        age_relationships[0]["subject"] = "User"
+        age_relationships[0]["predicate"] = "HAS_AGE"
+        age_relationships[0]["object"] = expected_age
+
+        # Remove additional duplicate age relationships.
+        first = age_relationships[0]
+        relationships[:] = [
+            relation
+            for relation in relationships
+            if relation not in age_relationships[1:]
+        ]
+    else:
+        relationships.append({
+            "subject": "User",
+            "predicate": "HAS_AGE",
+            "object": expected_age,
+        })
 
     entities = memory.setdefault("entities", [])
 
-    if isinstance(entities, list):
-        if not any(
-            isinstance(entity, dict)
-            and str(entity.get("name", "")).casefold() == "user"
-            for entity in entities
-        ):
-            entities.append({
-                "name": "User",
-                "type": "Person",
-            })
+    if not isinstance(entities, list):
+        return
 
-        if not any(
-            isinstance(entity, dict)
-            and str(entity.get("name", "")) == str(age)
-            for entity in entities
-        ):
-            entities.append({
-                "name": str(age),
-                "type": "Age",
-            })
+    if not any(
+        isinstance(entity, dict)
+        and str(entity.get("name", "")).casefold() == "user"
+        for entity in entities
+    ):
+        entities.append({
+            "name": "User",
+            "type": "Person",
+        })
 
+    if not any(
+        isinstance(entity, dict)
+        and str(entity.get("name", "")) == expected_age
+        for entity in entities
+    ):
+        entities.append({
+            "name": expected_age,
+            "type": "Age",
+        })
 
 def _save_extracted_memories(
     user_id: str,
