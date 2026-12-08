@@ -1,0 +1,807 @@
+(instant-memory) PS C:\Users\Skinder\Downloads\Downloads\vscode\New Instant-Memory\Instant-Memory> uv run python -m instant_memory.save_mem
+User ID [default: user_123]: 
+Instant-Memory ready.
+Type a fact or press Ctrl+C to exit.
+Commands: 'quit', 'exit', or 'q'.
+
+You: I like Python. I like Python.
+
+Extracted 1 memories:
+  - The user likes Python.
+
+--- DEDUP DEBUG ---
+Incoming content: The user likes Python.
+Incoming relationships:
+[{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}]
+Candidates: 0
+Final operation: new
+Explanation: no candidate memories found
+--- END DEBUG ---
+
+Memory: new
+
+You: Python is a programming language.
+
+Extracted 1 memories:
+  - Python is a programming language.
+
+--- DEDUP DEBUG ---
+Incoming content: Python is a programming language.
+Incoming relationships:
+[{'subject': 'Python', 'predicate': 'IS_A', 'object': 'Programming Language'}]
+Candidates: 1
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': 'adfec0f5a92b42474ea9b5ba506ad89b6c7fab0c0b4e32b3e2a979c7b172ae1c',
+    'same_fingerprint': False
+}
+Final operation: new
+Explanation: no candidate memories found
+--- END DEBUG ---
+
+Memory: new
+
+You: The vendor documentation says the Atlas service supports offline mode, but I have not verified it.
+
+Extracted 2 memories:
+  - 
+  - I have not verified that the Atlas service supports offline mode.
+Extracted memory failed validation (ValidationError); preserving its payload and error in the returned failure record.
+Raw extracted memory: {'memory_type': 'semantic', 'content': 'The vendor documentation states that the Atlas service supports offline 
+mode.', 'summary': 'Atlas service supports offline mode per vendor docs.', 'category': 'Service Capabilities', 'entities': [{'name': 'Atlas 
+Service', 'type': 'Technology'}, {'name': 'Offline Mode', 'type': 'Concept'}], 'relationships': [{'subject': 'Atlas Service', 'predicate': 
+'SUPPORTS', 'object': 'Offline Mode'}], 'timespan': {'start': None, 'end': None}, 'confidence': 0.9, 'importance': 0.6, 'stability': 
+'stable', 'reusability': 'high', 'source': {'speaker': 'user', 'timestamp': None, 'timestamp_inferred': False, 'source_type': 'user', 
+'reliability': None, 'evidence': None}, 'episodic_details': None, 'semantic_details': {'assertion_status': 'explicit', 
+'supporting_evidence': None, 'related_memory_ids': []}, 'procedural_details': None, 'metadata': {'fact_key': 
+'atlas_service|supports_offline_mode', 'tags': ['service', 'offline'], 'aliases': []}}
+Invalid extracted memory; failure details are available in the returned result.
+
+--- DEDUP DEBUG ---
+Incoming content: I have not verified that the Atlas service supports offline mode.
+Incoming relationships:
+[{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}]
+Candidates: 2
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '95a4640b-9893-4169-9a43-7ac3cb67e6cb',
+    'candidate_content': 'Python is a programming language.',
+    'candidate_relationships': [{'subject': 'Python', 'predicate': 'IS_A', 'object': 'Programming Language'}],
+    'candidate_fingerprint': 'adfec0f5a92b42474ea9b5ba506ad89b6c7fab0c0b4e32b3e2a979c7b172ae1c',
+    'incoming_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'identity': 0.0,
+    'semantic': 0.725993931,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+Final operation: new
+Explanation: no equivalent fact found
+--- END DEBUG ---
+
+Memory: new
+
+You: My age is 18.
+
+Extracted 1 memories:
+  - The user is 18 years old.
+
+--- DEDUP DEBUG ---
+Incoming content: The user is 18 years old.
+Incoming relationships:
+[{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '18'}]
+Candidates: 3
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'candidate_content': 'I have not verified that the Atlas service supports offline mode.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}],
+    'candidate_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'incoming_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '95a4640b-9893-4169-9a43-7ac3cb67e6cb',
+    'candidate_content': 'Python is a programming language.',
+    'candidate_relationships': [{'subject': 'Python', 'predicate': 'IS_A', 'object': 'Programming Language'}],
+    'candidate_fingerprint': 'adfec0f5a92b42474ea9b5ba506ad89b6c7fab0c0b4e32b3e2a979c7b172ae1c',
+    'incoming_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'identity': 0.0,
+    'semantic': 0.828020513,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'identity': 0.0,
+    'semantic': 0.753278136,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+Final operation: new
+Explanation: no equivalent fact found
+--- END DEBUG ---
+
+Memory: new
+
+You: My age is 19.
+
+Extracted 1 memories:
+  - My age is 19.
+
+--- DEDUP DEBUG ---
+Incoming content: My age is 19.
+Incoming relationships:
+[{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '19'}]
+Candidates: 4
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'candidate_content': 'The user is 18 years old.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '18'}],
+    'candidate_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'incoming_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'candidate_content': 'I have not verified that the Atlas service supports offline mode.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}],
+    'candidate_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'incoming_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '95a4640b-9893-4169-9a43-7ac3cb67e6cb',
+    'candidate_content': 'Python is a programming language.',
+    'candidate_relationships': [{'subject': 'Python', 'predicate': 'IS_A', 'object': 'Programming Language'}],
+    'candidate_fingerprint': 'adfec0f5a92b42474ea9b5ba506ad89b6c7fab0c0b4e32b3e2a979c7b172ae1c',
+    'incoming_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'identity': 0.0,
+    'semantic': 1.0,
+    'contradiction': True,
+    'conflict_type': 'single_valued',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': (
+        'relationship similarity: 1.000',
+        'contradiction detected: single_valued',
+        'same category',
+        'matching metadata fact_key',
+        'same subject/predicate has a different object',
+        'vector semantic similarity',
+        'conflict type: single_valued'
+    )
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'identity': 0.0,
+    'semantic': 0.838677764,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'identity': 0.0,
+    'semantic': 0.744762,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+Final operation: needs_review
+Explanation: overlapping single-valued facts conflict, but the available correction, source reliability, and confidence evidence do not 
+safely identify a winner
+--- END DEBUG ---
+
+Memory: review queued
+
+You previously said: The user is 18 years old. Now you said: My age is 19. Which is correct?
+  1. My age is 19.
+  2. The user is 18 years old.
+  3. Other (enter the correct fact)
+  S. Skip
+Choice [1/2/3/S]: 1
+
+You: I worked at Contoso from 2019 to 2021.
+
+Extracted 1 memories:
+  - The user worked at Contoso from 2019 to 2021.
+
+--- DEDUP DEBUG ---
+Incoming content: The user worked at Contoso from 2019 to 2021.
+Incoming relationships:
+[{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}]
+Candidates: 5
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'candidate_content': 'The user is 18 years old.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '18'}],
+    'candidate_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'incoming_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'b0eca690-72ce-4c14-a0de-9acd13a50b8d',
+    'candidate_content': 'My age is 19.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '19'}],
+    'candidate_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'incoming_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'candidate_content': 'I have not verified that the Atlas service supports offline mode.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}],
+    'candidate_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'incoming_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '95a4640b-9893-4169-9a43-7ac3cb67e6cb',
+    'candidate_content': 'Python is a programming language.',
+    'candidate_relationships': [{'subject': 'Python', 'predicate': 'IS_A', 'object': 'Programming Language'}],
+    'candidate_fingerprint': 'adfec0f5a92b42474ea9b5ba506ad89b6c7fab0c0b4e32b3e2a979c7b172ae1c',
+    'incoming_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'identity': 0.0,
+    'semantic': 0.800522506,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+{
+    'candidate_id': 'b0eca690-72ce-4c14-a0de-9acd13a50b8d',
+    'identity': 0.0,
+    'semantic': 0.817452192,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'identity': 0.0,
+    'semantic': 0.771009743,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'identity': 0.0,
+    'semantic': 0.717832386,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+Final operation: new
+Explanation: time-bounded fact cannot be safely merged with a fact whose time period is unknown
+--- END DEBUG ---
+
+Memory: new
+
+You: I worked at Contoso from 2022 to 2024.
+
+Extracted 1 memories:
+  - The user worked at Contoso from 2022 to 2024.
+
+--- DEDUP DEBUG ---
+Incoming content: The user worked at Contoso from 2022 to 2024.
+Incoming relationships:
+[{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}]
+Candidates: 6
+{
+    'candidate_id': '1ef2f892-8c2f-415a-a7d6-b357a906ae05',
+    'candidate_content': 'The user worked at Contoso from 2019 to 2021.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'incoming_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'candidate_content': 'The user is 18 years old.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '18'}],
+    'candidate_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'incoming_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'b0eca690-72ce-4c14-a0de-9acd13a50b8d',
+    'candidate_content': 'My age is 19.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '19'}],
+    'candidate_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'incoming_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'candidate_content': 'I have not verified that the Atlas service supports offline mode.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}],
+    'candidate_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'incoming_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '95a4640b-9893-4169-9a43-7ac3cb67e6cb',
+    'candidate_content': 'Python is a programming language.',
+    'candidate_relationships': [{'subject': 'Python', 'predicate': 'IS_A', 'object': 'Programming Language'}],
+    'candidate_fingerprint': 'adfec0f5a92b42474ea9b5ba506ad89b6c7fab0c0b4e32b3e2a979c7b172ae1c',
+    'incoming_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '1ef2f892-8c2f-415a-a7d6-b357a906ae05',
+    'identity': 0.0,
+    'semantic': 1.0,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'later',
+    'explicit_correction': False,
+    'reasons': ('relationship similarity: 1.000', 'same category', 'overlapping metadata aliases or tags', 'vector semantic similarity')
+}
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'identity': 0.0,
+    'semantic': 0.798198044,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+{
+    'candidate_id': 'b0eca690-72ce-4c14-a0de-9acd13a50b8d',
+    'identity': 0.0,
+    'semantic': 0.805969715,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'identity': 0.0,
+    'semantic': 0.769310474,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'identity': 0.0,
+    'semantic': 0.723224,
+    'contradiction': False,
+    'conflict_type': 'none',
+    'temporal_relation': 'unknown',
+    'explicit_correction': False,
+    'reasons': ('vector semantic similarity',)
+}
+Final operation: coexist
+Explanation: similar fact describes a distinct non-overlapping period
+--- END DEBUG ---
+
+Memory: coexist
+
+You: On March 14, 2025, I attended a project review in Seattle and presented the dashboard.
+
+Extracted 1 memories:
+  - User attended a project review in Seattle on March 14, 2025 and presented the dashboard.
+
+--- DEDUP DEBUG ---
+Incoming content: User attended a project review in Seattle on March 14, 2025 and presented the dashboard.
+Incoming relationships:
+[
+    {'subject': 'User', 'predicate': 'ATTENDED', 'object': 'Project Review'},
+    {'subject': 'User', 'predicate': 'PRESENTED', 'object': 'Dashboard'}
+]
+Candidates: 7
+{
+    'candidate_id': '5b2b9fd8-96a4-404f-9db8-27514c865435',
+    'candidate_content': 'The user worked at Contoso from 2022 to 2024.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'incoming_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '1ef2f892-8c2f-415a-a7d6-b357a906ae05',
+    'candidate_content': 'The user worked at Contoso from 2019 to 2021.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'incoming_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'b0eca690-72ce-4c14-a0de-9acd13a50b8d',
+    'candidate_content': 'My age is 19.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '19'}],
+    'candidate_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'incoming_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'candidate_content': 'The user is 18 years old.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '18'}],
+    'candidate_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'incoming_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'candidate_content': 'I have not verified that the Atlas service supports offline mode.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}],
+    'candidate_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'incoming_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '95a4640b-9893-4169-9a43-7ac3cb67e6cb',
+    'candidate_content': 'Python is a programming language.',
+    'candidate_relationships': [{'subject': 'Python', 'predicate': 'IS_A', 'object': 'Programming Language'}],
+    'candidate_fingerprint': 'adfec0f5a92b42474ea9b5ba506ad89b6c7fab0c0b4e32b3e2a979c7b172ae1c',
+    'incoming_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'same_fingerprint': False
+}
+Final operation: new
+Explanation: no candidate memories found
+--- END DEBUG ---
+
+Memory: new
+
+You: On March 14, 2025, at that same project review in Seattle, I agreed to revise the budget.
+
+Extracted 1 memories:
+  - On March 14, 2025, at that same project review in Seattle, I agreed to revise the budget.
+
+--- DEDUP DEBUG ---
+Incoming content: On March 14, 2025, at that same project review in Seattle, I agreed to revise the budget.
+Incoming relationships:
+[{'subject': 'User', 'predicate': 'AGREED_TO', 'object': 'Budget Revision'}]
+Candidates: 8
+{
+    'candidate_id': '2d3ca9bb-d31d-4220-90e7-d6dcaa75c6ef',
+    'candidate_content': 'User attended a project review in Seattle on March 14, 2025 and presented the dashboard.',
+    'candidate_relationships': [
+        {'subject': 'User', 'predicate': 'ATTENDED', 'object': 'Project Review'},
+        {'subject': 'User', 'predicate': 'PRESENTED', 'object': 'Dashboard'}
+    ],
+    'candidate_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'incoming_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '5b2b9fd8-96a4-404f-9db8-27514c865435',
+    'candidate_content': 'The user worked at Contoso from 2022 to 2024.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'incoming_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '1ef2f892-8c2f-415a-a7d6-b357a906ae05',
+    'candidate_content': 'The user worked at Contoso from 2019 to 2021.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'incoming_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'b0eca690-72ce-4c14-a0de-9acd13a50b8d',
+    'candidate_content': 'My age is 19.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '19'}],
+    'candidate_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'incoming_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'candidate_content': 'The user is 18 years old.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '18'}],
+    'candidate_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'incoming_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'candidate_content': 'I have not verified that the Atlas service supports offline mode.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}],
+    'candidate_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'incoming_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '95a4640b-9893-4169-9a43-7ac3cb67e6cb',
+    'candidate_content': 'Python is a programming language.',
+    'candidate_relationships': [{'subject': 'Python', 'predicate': 'IS_A', 'object': 'Programming Language'}],
+    'candidate_fingerprint': 'adfec0f5a92b42474ea9b5ba506ad89b6c7fab0c0b4e32b3e2a979c7b172ae1c',
+    'incoming_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'same_fingerprint': False
+}
+Final operation: new
+Explanation: no candidate memories found
+--- END DEBUG ---
+
+Memory: new
+
+You: On March 14, 2025, I did not attend the project review; it was cancelled.
+
+Extracted 1 memories:
+  - On March 14, 2025, I did not attend the project review; it was cancelled.
+
+--- DEDUP DEBUG ---
+Incoming content: On March 14, 2025, I did not attend the project review; it was cancelled.
+Incoming relationships:
+[]
+Candidates: 8
+{
+    'candidate_id': '2d3ca9bb-d31d-4220-90e7-d6dcaa75c6ef',
+    'candidate_content': 'User attended a project review in Seattle on March 14, 2025 and presented the dashboard.',
+    'candidate_relationships': [
+        {'subject': 'User', 'predicate': 'ATTENDED', 'object': 'Project Review'},
+        {'subject': 'User', 'predicate': 'PRESENTED', 'object': 'Dashboard'}
+    ],
+    'candidate_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'incoming_fingerprint': '57370135be0140aaecbdb567298597d5ee8cf888305b5f68874a92cbd8be8e6c',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'a1c88c0c-e809-4128-bc7e-baf529182586',
+    'candidate_content': 'On March 14, 2025, at that same project review in Seattle, I agreed to revise the budget.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'AGREED_TO', 'object': 'Budget Revision'}],
+    'candidate_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'incoming_fingerprint': '57370135be0140aaecbdb567298597d5ee8cf888305b5f68874a92cbd8be8e6c',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '5b2b9fd8-96a4-404f-9db8-27514c865435',
+    'candidate_content': 'The user worked at Contoso from 2022 to 2024.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'incoming_fingerprint': '57370135be0140aaecbdb567298597d5ee8cf888305b5f68874a92cbd8be8e6c',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '1ef2f892-8c2f-415a-a7d6-b357a906ae05',
+    'candidate_content': 'The user worked at Contoso from 2019 to 2021.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'incoming_fingerprint': '57370135be0140aaecbdb567298597d5ee8cf888305b5f68874a92cbd8be8e6c',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'b0eca690-72ce-4c14-a0de-9acd13a50b8d',
+    'candidate_content': 'My age is 19.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '19'}],
+    'candidate_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'incoming_fingerprint': '57370135be0140aaecbdb567298597d5ee8cf888305b5f68874a92cbd8be8e6c',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'candidate_content': 'The user is 18 years old.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '18'}],
+    'candidate_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'incoming_fingerprint': '57370135be0140aaecbdb567298597d5ee8cf888305b5f68874a92cbd8be8e6c',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': '57370135be0140aaecbdb567298597d5ee8cf888305b5f68874a92cbd8be8e6c',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'candidate_content': 'I have not verified that the Atlas service supports offline mode.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}],
+    'candidate_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'incoming_fingerprint': '57370135be0140aaecbdb567298597d5ee8cf888305b5f68874a92cbd8be8e6c',
+    'same_fingerprint': False
+}
+Final operation: new
+Explanation: no candidate memories found
+--- END DEBUG ---
+
+Memory: new
+
+You: To release the service, I run the tests, build the package, deploy to staging, and verify the health checks.
+
+Extracted 1 memories:
+  - 
+Extracted memory failed validation (ValidationError); preserving its payload and error in the returned failure record.
+Raw extracted memory: {'memory_type': 'procedural', 'content': 'To release the service, I run the tests, build the package, deploy to 
+staging, and verify the health checks.', 'summary': 'Procedure for releasing the service.', 'category': 'Deployment Procedure', 'entities': 
+[{'name': 'User', 'type': 'Person'}, {'name': 'Service', 'type': 'Concept'}, {'name': 'Tests', 'type': 'Concept'}, {'name': 'Package', 
+'type': 'Concept'}, {'name': 'Staging', 'type': 'Concept'}, {'name': 'Health Checks', 'type': 'Concept'}], 'relationships': [], 'timespan': 
+{'start': None, 'end': None}, 'confidence': 0.99, 'importance': 0.8, 'stability': 'stable', 'reusability': 'high', 'source': {'speaker': 
+'user', 'timestamp': None, 'timestamp_inferred': False, 'source_type': 'user', 'reliability': None, 'evidence': None}, 'episodic_details': 
+None, 'semantic_details': None, 'procedural_details': {'identity': 'Release Service Procedure', 'purpose': 'Release the service to staging 
+and ensure it is healthy.', 'status': 'followed', 'prerequisites': None, 'inputs': None, 'steps': [{'order': 1, 'description': 'Run the 
+tests'}, {'order': 2, 'description': 'Build the package'}, {'order': 3, 'description': 'Deploy to staging'}, {'order': 4, 'description': 
+'Verify the health checks'}], 'decision_points': None, 'expected_outputs': ['Service deployed to staging', 'Health checks pass'], 
+'failure_handling': 'If any step fails, abort the release process.', 'completion_criteria': 'All steps completed successfully and health 
+checks pass.'}, 'metadata': {'fact_key': None, 'tags': ['release', 'deployment', 'procedure'], 'aliases': []}}
+Invalid extracted memory; failure details are available in the returned result.
+
+You: After verifying the health checks, I promote the service to production.To release the service, I run the tests, build the package, depl                                            
+
+Extracted 1 memories:
+  - After verifying the health checks, I promoted the service to production.
+
+--- DEDUP DEBUG ---
+Incoming content: After verifying the health checks, I promoted the service to production.
+Incoming relationships:
+[]
+Candidates: 8
+{
+    'candidate_id': '2d3ca9bb-d31d-4220-90e7-d6dcaa75c6ef',
+    'candidate_content': 'User attended a project review in Seattle on March 14, 2025 and presented the dashboard.',
+    'candidate_relationships': [
+        {'subject': 'User', 'predicate': 'ATTENDED', 'object': 'Project Review'},
+        {'subject': 'User', 'predicate': 'PRESENTED', 'object': 'Dashboard'}
+    ],
+    'candidate_fingerprint': 'cbfab560b69bdfa43b4cc07bffe2c5a992b9b706043361472d8a2d4fa63637a5',
+    'incoming_fingerprint': 'baebeeb5a771147332e3201f8f93c361d84e4ecf00dc41022ad9bee8c4d625c4',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'a1c88c0c-e809-4128-bc7e-baf529182586',
+    'candidate_content': 'On March 14, 2025, at that same project review in Seattle, I agreed to revise the budget.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'AGREED_TO', 'object': 'Budget Revision'}],
+    'candidate_fingerprint': '25208d6d3b10e9268b20550599e87d8ee08026de30c630166a8b68c3687d7246',
+    'incoming_fingerprint': 'baebeeb5a771147332e3201f8f93c361d84e4ecf00dc41022ad9bee8c4d625c4',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '04b31f95-b271-4fb6-a1c7-2a4a0809d081',
+    'candidate_content': 'I have not verified that the Atlas service supports offline mode.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_NOT_VERIFIED', 'object': 'Offline Mode'}],
+    'candidate_fingerprint': 'a00872d6231c624b7fc03b7418c7a003a69b80ff960b8f984dc3276fdbf765a7',
+    'incoming_fingerprint': 'baebeeb5a771147332e3201f8f93c361d84e4ecf00dc41022ad9bee8c4d625c4',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '8d6e8d48-7bfa-473e-9a7f-64f423173ddd',
+    'candidate_content': 'The user is 18 years old.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '18'}],
+    'candidate_fingerprint': '063628e2a5a4b6f8049816919af40643471f7e5bc338a93a4de13cae3462fd59',
+    'incoming_fingerprint': 'baebeeb5a771147332e3201f8f93c361d84e4ecf00dc41022ad9bee8c4d625c4',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'b0eca690-72ce-4c14-a0de-9acd13a50b8d',
+    'candidate_content': 'My age is 19.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'HAS_AGE', 'object': '19'}],
+    'candidate_fingerprint': '602865d1c5a43d5b67f5acce6b5d35cdd0262b4aae8aacd3bf422803d327eceb',
+    'incoming_fingerprint': 'baebeeb5a771147332e3201f8f93c361d84e4ecf00dc41022ad9bee8c4d625c4',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': 'e3d30977-89e7-450a-92b1-64ad6c48bc7a',
+    'candidate_content': 'The user likes Python.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'LIKES', 'object': 'Python'}],
+    'candidate_fingerprint': '8436f8c21b842de71d39769ab3cd67ae1b018670d918023160b327fef24d4988',
+    'incoming_fingerprint': 'baebeeb5a771147332e3201f8f93c361d84e4ecf00dc41022ad9bee8c4d625c4',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '5b2b9fd8-96a4-404f-9db8-27514c865435',
+    'candidate_content': 'The user worked at Contoso from 2022 to 2024.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '81c3a663f76274789ff02a3923bd612b1c10e9b4e02d5460523a3f731d5af15d',
+    'incoming_fingerprint': 'baebeeb5a771147332e3201f8f93c361d84e4ecf00dc41022ad9bee8c4d625c4',
+    'same_fingerprint': False
+}
+{
+    'candidate_id': '1ef2f892-8c2f-415a-a7d6-b357a906ae05',
+    'candidate_content': 'The user worked at Contoso from 2019 to 2021.',
+    'candidate_relationships': [{'subject': 'User', 'predicate': 'WORKS_AT', 'object': 'Contoso'}],
+    'candidate_fingerprint': '2024ebf9938e43291938298d20dc29d5bebe8c331f07ee91a5f8a6e0031a8cbe',
+    'incoming_fingerprint': 'baebeeb5a771147332e3201f8f93c361d84e4ecf00dc41022ad9bee8c4d625c4',
+    'same_fingerprint': False
+}
+Final operation: new
+Explanation: no candidate memories found
+--- END DEBUG ---
+
+Memory: new
+
+You: 
