@@ -122,7 +122,7 @@ def assign_typed_identity(
             _normalize(timespan.get(key)) for key in ("start", "end")
         ).strip("|")
         location_key = _normalize(location)
-        if anchor and (date_key or (location_key and len(set(participants)) >= 2)):
+        if anchor and (date_key or (location_key and len({_normalize(value) for value in participants if _normalize(value)}) >= 2)):
             # Prefer a date as the stable discriminator. A follow-up extraction
             # may omit participants or location even though it refers to the
             # same event; including optional fields would generate a new ID.
