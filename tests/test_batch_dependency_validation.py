@@ -1,4 +1,6 @@
-from instant_memory import save_mem as save_mem_module
+import importlib
+
+save_mem_module = importlib.import_module("instant_memory.save_mem")
 
 
 def _event(event_id, *, include_confidence=True):
