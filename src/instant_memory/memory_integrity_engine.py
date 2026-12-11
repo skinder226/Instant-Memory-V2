@@ -489,39 +489,38 @@ class MemoryIntegrityEngine:
                     "warning",
                 ))
 
-    def _check_orphan_entities(
-        self,
-        document: Mapping[str, Any],
-        entities: list[Any],
-        relationships: list[Any],
-        evidence: str,
-        issues: list[dict[str, Any]],
-    ) -> None:
+    def _check_orphan_entities(self, document, entities, relationships, evidence, issues):
         used = set()
         for relation in relationships:
             if isinstance(relation, dict):
-                used.update(self._norm(relation.get(key)) for key in ("subject", "object"))
-        details_fields = (
-            "episodic_details", "semantic_details", "procedural_details",
+                used.update(self._norm(relation.get(field)) for field in ("subject", "object"))
+        details = " ".join(
+            str(document.get(field) or "")
+            for field in ("episodic_details", "semantic_details", "procedural_details")
         )
-        details_text = " ".join(
-            str(document.get(key) or "") for key in details_fields
-        )
-        searchable = f"{evidence} {document.get('content', '')} {details_text}"
-        for index, entity in enumerate(entities):
+        searchable = f"{evidence} {document.get('content', '')} {details}"
+        for index in range(len(entities) - 1, -1, -1):
+            entity = entities[index]
             if not isinstance(entity, dict) or not isinstance(entity.get("name"), str):
                 continue
             name = entity["name"]
-            if self._norm(name) in used:
+            if self._norm(name) in used or self._mentioned(name, searchable):
                 continue
-            if self._mentioned(name, searchable):
-                continue
+            removed = entities.pop(index)
+            document_metadata = document.get("metadata")
+            if isinstance(document_metadata, dict):
+                # Keep an audit entry in the integrity report via the repair
+                # list attached by process() rather than silently dropping it.
+                document_metadata.setdefault("integrity_removed_entities", []).append(
+                    deepcopy(removed)
+                )
             issues.append(self._issue(
                 "orphan_entity",
-                f"Entity {name!r} is not used by a relationship or supported typed detail.",
+                f"Entity {name!r} is neither referenced nor supported by source text or typed details.",
                 f"entities[{index}]",
                 "warning",
             ))
+
 
     def _validate_typed_memory(
         self,
