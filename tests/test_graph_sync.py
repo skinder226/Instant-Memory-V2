@@ -8,7 +8,6 @@ from instant_memory.outbox_worker import (
     Q_LINK_PROCEDURE,
     Q_LINK_PROCEDURE_STEP,
     Q_LINK_NEXT_PROCEDURE_STEP,
-    Q_LINK_MEMORY_OWNER,
     Q_UPSERT_MEMORY,
 )
 
@@ -72,43 +71,29 @@ def test_graph_projection_preserves_current_lifecycle_fields():
     assert "m.source_timestamp = $source_timestamp" in Q_UPSERT_MEMORY
     assert "m.metadata_json = $metadata_json" in Q_UPSERT_MEMORY
     assert "m.typed_details_json = $typed_details_json" in Q_UPSERT_MEMORY
-    assert "MERGE (u:User {user_id: $user_id})" in Q_LINK_MEMORY_OWNER
-    assert "MERGE (u)-[:OWNS]->(m)" in Q_LINK_MEMORY_OWNER
 
 
-def test_graph_upsert_links_memory_to_owning_user():
-    class _Result:
-        def single(self):
-            return {"revision": 1}
-
-        def consume(self):
-            return None
-
-    class _Transaction:
-        def __init__(self):
-            self.queries = []
-
-        def run(self, query, **params):
-            self.queries.append((query, params))
-            return _Result()
-
-    transaction = _Transaction()
-    OutboxWorker._graph_upsert(transaction, {
+def test_user_is_projected_as_an_entity_relationship_not_an_ownership_node():
+    params = OutboxWorker._graph_params({
         "user_id": "owner-123",
-        "memory_id": "memory-owned",
-        "revision": 1,
-        "entities": [],
-        "relationships": [],
-        "typed": None,
+        "memory_id": "employment-memory",
+        "memory_type": "personal",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Google", "type": "Organization"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Google",
+        }],
     })
 
-    owner_writes = [
-        params for query, params in transaction.queries
-        if query == Q_LINK_MEMORY_OWNER
-    ]
-    assert owner_writes == [{
-        "user_id": "owner-123",
-        "memory_id": "memory-owned",
+    assert {item["key"] for item in params["entities"]} == {"user", "google"}
+    assert params["relationships"] == [{
+        "subject_key": "user",
+        "object_key": "google",
+        "predicate": "WORKS_AT",
     }]
 
 
