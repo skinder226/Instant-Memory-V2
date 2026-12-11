@@ -52,7 +52,7 @@ def test_same_age_is_duplicate():
     old = make_age_memory("age-19-old", 19)
     new = make_age_memory("age-19-new", 19)
     decision = decide_age(new, old)
-    assert decision.operation in {"duplicate", "no_op"}
+    assert decision.operation in {"duplicate", "no_op"}, repr(decision)
 
 
 def test_missing_age_relationship_is_recovered_by_integrity_engine():
