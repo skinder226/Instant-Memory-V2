@@ -519,6 +519,22 @@ class MemoryIntegrityEngine:
                 ))
 
             cues = self._PREDICATE_CUES.get(predicate)
+            if cues is None:
+                predicate_terms = [
+                    term for term in predicate.casefold().split("_")
+                    if term not in {"has", "does", "did", "not", "in", "at", "to", "with", "of"}
+                ]
+                if predicate_terms:
+                    cue_supported = any(
+                        re.search(
+                            r"\\b" + re.escape(term.rstrip("s")) + r"(?:s|ed|ing)?\\b",
+                            evidence,
+                            re.IGNORECASE,
+                        )
+                        for term in predicate_terms
+                    )
+                else:
+                    cue_supported = False
             subject_supported = (
                 self._mentioned(subject, evidence)
                 or (
@@ -541,12 +557,14 @@ class MemoryIntegrityEngine:
                     f"relationships[{index}]",
                     "blocking",
                 ))
-            elif not cues and not (subject_supported and object_supported):
+            elif not cues and not (
+                subject_supported and object_supported and cue_supported
+            ):
                 issues.append(self._issue(
-                    "relationship_evidence_ambiguous",
-                    "Relationship endpoints are not both explicit in the source; predicate support could not be verified.",
+                    "relationship_not_supported_by_evidence",
+                    "The source does not clearly support this relationship predicate and its endpoints.",
                     f"relationships[{index}]",
-                    "warning",
+                    "blocking",
                 ))
 
     def _check_orphan_entities(self, document, entities, relationships, evidence, repairs, issues):
@@ -774,7 +792,7 @@ class MemoryIntegrityEngine:
                     "blocking",
                 ))
             elif evidence and not re.search(
-                r"\\b(build|create|implement|fix|test|deploy|finish|complete|learn|research|migrate|design|write|prepare|review|plan|work on|develop|investigate|refactor|integrate|study|improve|maintain|launch)\\b",
+                r"\\b(build(?:ing)?|creat(?:e|ing)|implement(?:ing)?|fix(?:ing)?|test(?:ing)?|deploy(?:ing)?|finish(?:ing)?|complet(?:e|ing)|learn(?:ing)?|research(?:ing)?|migrat(?:e|ing)|design(?:ing)?|writ(?:e|ing)|prepar(?:e|ing)|review(?:ing)?|plan(?:ning)?|work(?:ing)? on|develop(?:ing)?|investigat(?:e|ing)|refactor(?:ing)?|integrat(?:e|ing)|stud(?:y|ying)|improv(?:e|ing)|maintain(?:ing)?|launch(?:ing)?)\\b",
                 evidence,
                 re.IGNORECASE,
             ):
@@ -885,6 +903,8 @@ class MemoryIntegrityEngine:
             return "Age"
         if re.search(r"\b\d{4}-\d{2}-\d{2}\b", value):
             return "Date"
+        if predicate == "HAS_NAME":
+            return "Name"
         if predicate in {"WORKS_AT"}:
             return "Organization"
         if predicate in {"LIVES_IN", "LOCATED_IN"}:
