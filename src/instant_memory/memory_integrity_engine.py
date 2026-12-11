@@ -361,7 +361,7 @@ class MemoryIntegrityEngine:
                 if speaker == "user" and user_participates:
                     predicate = (
                         "ATTENDED"
-                        if re.search(r"\b(attended|went to|joined)\b", evidence, re.IGNORECASE)
+                        if re.search(r"\b(attend(?:ed)?|went to|joined)\b", evidence, re.IGNORECASE)
                         else "PARTICIPATED_IN"
                     )
                     self._ensure_entity(entities, "User", "Person", repairs, evidence)
