@@ -345,6 +345,17 @@ def test_negation_in_another_clause_does_not_flip_positive_relationship():
         evidence="I use Docker but do not use Kubernetes.",
     )
 
-    assert not result.has_blocking_issues, result.issues
-    assert result.memory["relationships"][0]["predicate"] == "USES"
+    assert not result.has_blocking_issues, (
+        result.issues, result.memory["relationships"]
+    )
+    assert {
+        "subject": "User",
+        "predicate": "USES",
+        "object": "Docker",
+    } in result.memory["relationships"]
+    assert {
+        "subject": "User",
+        "predicate": "DOES_NOT_USE",
+        "object": "Kubernetes",
+    } in result.memory["relationships"]
     assert result.memory["metadata"].get("polarity") is None
