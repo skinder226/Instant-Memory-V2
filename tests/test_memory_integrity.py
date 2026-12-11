@@ -384,3 +384,99 @@ def test_negation_in_another_clause_does_not_flip_positive_relationship():
         "object": "Kubernetes",
     } in result.memory["relationships"]
     assert result.memory["metadata"].get("polarity") is None
+
+
+
+def test_semantic_verifier_accepts_spelling_errors_when_source_entails_claim():
+    def verifier(evidence, speaker, memory_type, relationships):
+        assert memory_type == "semantic"
+        assert speaker == "user"
+        return [{
+            "index": 0, "verdict": "supported",
+            "evidence_quote": "Python is programing lanuage",
+            "reason": "The source directly asserts the classification despite spelling errors.",
+        }]
+
+    result = MemoryIntegrityEngine(relationship_verifier=verifier).process(
+        {
+            "memory_type": "semantic",
+            "content": "Python is a programming language.",
+            "entities": [
+                {"name": "Python", "type": "ProgrammingLanguage"},
+                {"name": "programing lanuage", "type": "Concept"},
+            ],
+            "relationships": [{
+                "subject": "Python", "predicate": "IS_A", "object": "programing lanuage",
+            }],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence="Python is programing lanuage",
+    )
+    assert not result.has_blocking_issues, result.issues
+
+
+def test_semantic_verifier_is_used_for_every_memory_type():
+    for memory_type in ("personal", "semantic", "episodic", "procedural", "temporal", "task"):
+        calls = []
+
+        def verifier(evidence, speaker, received_type, relationships):
+            calls.append(received_type)
+            return [{
+                "index": 0, "verdict": "supported",
+                "evidence_quote": "Alice manages Project Atlas.",
+                "reason": "The subject, action, and object are explicitly linked.",
+            }]
+
+        result = MemoryIntegrityEngine(relationship_verifier=verifier).process(
+            {
+                "memory_type": memory_type,
+                "content": "Alice manages Project Atlas.",
+                "entities": [
+                    {"name": "Alice", "type": "Person"},
+                    {"name": "Project Atlas", "type": "Project"},
+                ],
+                "relationships": [{
+                    "subject": "Alice", "predicate": "MANAGES", "object": "Project Atlas",
+                }],
+                "metadata": {},
+            },
+            speaker="user",
+            evidence="Alice manages Project Atlas.",
+        )
+        assert calls == [memory_type]
+        assert not any(
+            issue["code"] == "relationship_not_supported_by_evidence"
+            for issue in result.issues
+        )
+
+
+def test_semantic_verifier_rejects_entity_cooccurrence_without_a_relationship():
+    def verifier(evidence, speaker, memory_type, relationships):
+        return [{
+            "index": 0, "verdict": "insufficient",
+            "evidence_quote": "",
+            "reason": "Both entities are mentioned, but no relationship is stated.",
+        }]
+
+    result = MemoryIntegrityEngine(relationship_verifier=verifier).process(
+        {
+            "memory_type": "semantic",
+            "content": "Python and Google.",
+            "entities": [
+                {"name": "Python", "type": "Technology"},
+                {"name": "Google", "type": "Organization"},
+            ],
+            "relationships": [{
+                "subject": "Python", "predicate": "USES", "object": "Google",
+            }],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence="Python and Google.",
+    )
+    assert result.has_blocking_issues
+    assert any(
+        issue["code"] == "relationship_not_supported_by_evidence"
+        for issue in result.issues
+    )
