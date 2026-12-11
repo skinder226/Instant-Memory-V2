@@ -12,9 +12,13 @@ After installing the project, the console script starts the same workflow:
 uv run instant-memory
 ```
 
-Extracted memories are validated and saved independently. A failed item is
-returned with its original payload and error, while later valid items continue
-through the batch. The service-level batch API also returns a `failed` list:
+Independent extracted memories are validated and saved independently. Claims
+sharing an application-resolved event/procedure identity, or explicit
+related-memory references, are prevalidated as one dependency group: if one
+member is invalid, the entire connected group is withheld before persistence.
+Independent groups continue. A database failure after writes begin is still
+reported per memory; cross-memory atomic persistence is not claimed. The
+service-level batch API also returns a `failed` list:
 
 ```python
 from instant_memory.memory_service import save_memories
@@ -125,8 +129,11 @@ user; MongoDB remains authoritative.
 ## Episodic, semantic, and procedural memories
 
 The extractor emits structured details for episodic events, semantic
-assertions, and procedures in addition to the shared memory fields. New
-extracted memories are validated before saving: events retain ordered actions
+assertions, and procedures in addition to the shared memory fields. The
+evidence-driven MemoryIntegrityEngine checks relationship endpoints, source
+support, negation, orphan entities, and type-specific invariants across all
+six memory types. It only repairs structures when the original input supports
+the repair. New extracted memories are validated before saving: events retain ordered actions
 and participants, semantic assertions retain their epistemic status and
 supporting evidence, and procedures retain ordered steps, conditions, and
 branches. Exact user input is stored as source evidence; the recording time,
