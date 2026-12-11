@@ -268,7 +268,7 @@ EPISODIC (episodic_details shape, exactly these keys):
 - Participants and location must ALSO appear in the entities array
   (same names, same spelling). Never list a participant or location that is
   not an entity.
-- Do not invent an event_id; use null unless the speaker supplied one.
+- Do not invent an event_id in the extraction output; use null. The application generates a stable event identity from supported event anchors during ingestion.
 - Never put timespan, dates, or any other undefined key inside
   episodic_details.
 - Store event dates and periods ONLY in the top-level timespan, never
@@ -350,7 +350,8 @@ PROCEDURAL (procedural_details shape, exactly these keys):
   stated with doubt = unverified; unclear = unknown.
   A suggestion is not proof that the user follows or completed the procedure.
 - Do not invent procedure_id, version, or related_memory_ids; use null, null,
-  and [].
+  and []. The application generates a stable procedure identity from the
+  extracted procedure name and purpose during ingestion.
 
 ==================================================
 6. MEMORY CONTENT RULES
