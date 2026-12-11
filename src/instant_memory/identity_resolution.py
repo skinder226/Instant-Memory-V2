@@ -59,7 +59,7 @@ def _event_anchor(memory: Mapping[str, Any], details: Mapping[str, Any]) -> str:
     ).casefold()
     for noun in sorted(_EVENT_NOUNS, key=len, reverse=True):
         match = re.search(
-            r"((?:[a-z0-9][a-z0-9'-]*\\s+){0,4})" + re.escape(noun) + r"\\b",
+            r"((?:[a-z0-9][a-z0-9'-]*\s+){0,4})" + re.escape(noun) + r"\b",
             text,
         )
         if not match:
