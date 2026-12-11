@@ -508,7 +508,7 @@ class MemoryIntegrityEngine:
                     "warning",
                 ))
 
-    def _check_orphan_entities(self, document, entities, relationships, evidence, issues):
+    def _check_orphan_entities(self, document, entities, relationships, evidence, repairs, issues):
         used = set()
         for relation in relationships:
             if isinstance(relation, dict):
@@ -526,13 +526,14 @@ class MemoryIntegrityEngine:
             if self._norm(name) in used or self._mentioned(name, searchable):
                 continue
             removed = entities.pop(index)
-            document_metadata = document.get("metadata")
-            if isinstance(document_metadata, dict):
-                # Keep an audit entry in the integrity report via the repair
-                # list attached by process() rather than silently dropping it.
-                document_metadata.setdefault("integrity_removed_entities", []).append(
-                    deepcopy(removed)
-                )
+            repairs.append(self._repair(
+                "remove_unsupported_orphan_entity",
+                f"entities[{index}]",
+                removed,
+                None,
+                "Removed an entity that was neither referenced nor supported by the source.",
+                evidence,
+            ))
             issues.append(self._issue(
                 "orphan_entity",
                 f"Entity {name!r} is neither referenced nor supported by source text or typed details.",
