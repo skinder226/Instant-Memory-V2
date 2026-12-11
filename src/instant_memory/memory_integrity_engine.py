@@ -92,7 +92,7 @@ class MemoryIntegrityEngine:
         EvidenceRule(
             "explicit_user_tool_use", ("personal",),
             (
-                r"\b(?:i|the user)\s+(?:currently\s+)?use\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+                r"\b(?:i|the user)\s+(?:currently\s+)?use\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=\s+(?:but|however|although|whereas)\b|[,.!?;]|$)",
             ),
             "User", "Person", "USES",
         ),
@@ -100,6 +100,7 @@ class MemoryIntegrityEngine:
             "explicit_user_nonuse", ("personal",),
             (
                 r"\b(?:i|the user)\s+(?:do not|don't|does not|doesn't|never)\s+use\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+                r"\b(?:but|however|although|whereas)\s+(?:do not|don't|does not|doesn't|never)\s+use\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
             ),
             "User", "Person", "DOES_NOT_USE",
         ),
@@ -120,7 +121,7 @@ class MemoryIntegrityEngine:
         EvidenceRule(
             "explicit_user_preference", ("personal",),
             (
-                r"\b(?:i|the user)\s+(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+                r"\b(?:i|the user)\s+(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=\s+(?:but|however|although|whereas)\b|[,.!?;]|$)",
             ),
             "User", "Person", "LIKES",
         ),
@@ -128,6 +129,7 @@ class MemoryIntegrityEngine:
             "explicit_user_dislike", ("personal",),
             (
                 r"\b(?:i|the user)\s+(?:do not|don't|does not|doesn't|never)\s+(?:like|likes|prefer|prefers)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+                r"\b(?:but|however|although|whereas)\s+(?:do not|don't|does not|doesn't|never)\s+(?:like|prefer)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
             ),
             "User", "Person", "DOES_NOT_LIKE",
         ),
