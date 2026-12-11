@@ -23,7 +23,9 @@ _LEADING_NOISE = {
     "a", "an", "the", "that", "this", "at", "in", "during", "after",
     "before", "on", "my", "our", "their", "user", "i", "we",
     "attended", "attend", "joined", "join", "went", "held", "had",
-    "participated", "participate", "completed", "finished",
+    "participated", "participate", "completed", "finished", "did", "do",
+    "does", "not", "never", "was", "cancelled", "canceled", "the",
+    "didn", "doesn",
 }
 _EVENT_STOPWORDS = {
     "user", "assistant", "the", "a", "an", "at", "in", "on", "during",
