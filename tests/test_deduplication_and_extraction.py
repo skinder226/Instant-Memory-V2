@@ -372,9 +372,13 @@ def test_in_message_dedup_preserves_entity_type_and_validity_changes():
 def test_extracted_batch_saves_valid_items_and_returns_invalid_items(monkeypatch):
     from instant_memory.save_mem import _save_extracted_memories
 
-    valid = memory("unused", "The user lives in Portland.").model_dump(
-        mode="python"
-    )
+    valid = memory(
+        "unused",
+        "The user lives in Portland.",
+        category="Residence",
+        predicate="LIVES_IN",
+        object_name="Portland",
+    ).model_dump(mode="python")
     for generated_field in ("memory_id", "user_id", "validity", "source"):
         valid.pop(generated_field, None)
     extracted_batch = [None, {"content": ""}, valid]
@@ -421,15 +425,21 @@ def test_extracted_batch_continues_and_preserves_retry_id_after_save_failure(
 ):
     from instant_memory.save_mem import _save_extracted_memories
 
-    def extracted_memory(memory_id, content):
-        data = memory(memory_id, content).model_dump(mode="python")
+    def extracted_memory(memory_id, content, object_name):
+        data = memory(
+            memory_id,
+            content,
+            category="Preference",
+            predicate="LIKES",
+            object_name=object_name,
+        ).model_dump(mode="python")
         for generated_field in ("memory_id", "user_id", "validity", "source"):
             data.pop(generated_field, None)
         return data
 
     batch = [
-        extracted_memory("unused-1", "The user likes hiking."),
-        extracted_memory("unused-2", "The user likes cycling."),
+        extracted_memory("unused-1", "The user likes hiking.", "hiking"),
+        extracted_memory("unused-2", "The user likes cycling.", "cycling"),
     ]
     attempted = []
 
