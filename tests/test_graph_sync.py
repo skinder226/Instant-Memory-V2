@@ -8,6 +8,7 @@ from instant_memory.outbox_worker import (
     Q_LINK_PROCEDURE,
     Q_LINK_PROCEDURE_STEP,
     Q_LINK_NEXT_PROCEDURE_STEP,
+    Q_LINK_MEMORY_OWNER,
     Q_UPSERT_MEMORY,
 )
 
@@ -71,6 +72,44 @@ def test_graph_projection_preserves_current_lifecycle_fields():
     assert "m.source_timestamp = $source_timestamp" in Q_UPSERT_MEMORY
     assert "m.metadata_json = $metadata_json" in Q_UPSERT_MEMORY
     assert "m.typed_details_json = $typed_details_json" in Q_UPSERT_MEMORY
+    assert "MERGE (u:User {user_id: $user_id})" in Q_LINK_MEMORY_OWNER
+    assert "MERGE (u)-[:OWNS]->(m)" in Q_LINK_MEMORY_OWNER
+
+
+def test_graph_upsert_links_memory_to_owning_user():
+    class _Result:
+        def single(self):
+            return {"revision": 1}
+
+        def consume(self):
+            return None
+
+    class _Transaction:
+        def __init__(self):
+            self.queries = []
+
+        def run(self, query, **params):
+            self.queries.append((query, params))
+            return _Result()
+
+    transaction = _Transaction()
+    OutboxWorker._graph_upsert(transaction, {
+        "user_id": "owner-123",
+        "memory_id": "memory-owned",
+        "revision": 1,
+        "entities": [],
+        "relationships": [],
+        "typed": None,
+    })
+
+    owner_writes = [
+        params for query, params in transaction.queries
+        if query == Q_LINK_MEMORY_OWNER
+    ]
+    assert owner_writes == [{
+        "user_id": "owner-123",
+        "memory_id": "memory-owned",
+    }]
 
 
 def test_graph_upsert_is_guarded_against_stale_memory_revisions():
