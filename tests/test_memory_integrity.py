@@ -271,3 +271,54 @@ def test_event_non_attendance_is_not_rewritten_as_positive_attendance():
         "object": "project review",
     } in result.memory["relationships"]
     assert result.memory["metadata"]["polarity"] == "negative"
+
+
+def test_missing_negative_tool_relationship_is_recovered_without_positive_edge():
+    result = _engine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user does not use Docker.",
+            "entities": [],
+            "relationships": [],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence="I do not use Docker.",
+    )
+
+    assert not result.has_blocking_issues
+    assert result.memory["relationships"] == [{
+        "subject": "User",
+        "predicate": "DOES_NOT_USE",
+        "object": "Docker",
+    }]
+    assert result.memory["metadata"]["polarity"] == "negative"
+
+
+def test_negative_semantic_assertion_does_not_create_positive_is_a_edge():
+    result = _engine().process(
+        {
+            "memory_type": "semantic",
+            "content": "Python is not a database.",
+            "entities": [
+                {"name": "Python", "type": "Technology"},
+                {"name": "Database", "type": "Concept"},
+            ],
+            "relationships": [],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [],
+            },
+            "metadata": {},
+        },
+        speaker="user",
+        evidence="Python is not a database.",
+    )
+
+    assert not result.has_blocking_issues
+    assert result.memory["relationships"] == [{
+        "subject": "Python",
+        "predicate": "IS_NOT_A",
+        "object": "Database",
+    }]
+    assert result.memory["metadata"]["polarity"] == "negative"
