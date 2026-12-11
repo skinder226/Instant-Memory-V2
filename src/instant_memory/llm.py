@@ -6,7 +6,9 @@ maintenance commands, and non-extraction workflows importable.
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 from threading import Lock
 from typing import Any
 
@@ -45,3 +47,66 @@ class LazyExtractor:
 
 
 Extractor = LazyExtractor()
+
+
+
+def verify_relationship_evidence(
+    evidence: str,
+    speaker: str,
+    memory_type: str,
+    relationships: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Semantically ground extracted claims against the original input."""
+    if not relationships:
+        return []
+    payload = {
+        "speaker": speaker,
+        "memory_type": memory_type,
+        "source_evidence": evidence,
+        "claims": [
+            {"index": index, "subject": relation.get("subject"),
+             "predicate": relation.get("predicate"), "object": relation.get("object")}
+            for index, relation in enumerate(relationships)
+        ],
+    }
+    messages = [
+        ("system",
+         "You are a strict evidence-grounding verifier for an AI memory system. "
+         "Check whether each complete subject-predicate-object claim is entailed "
+         "by the supplied source evidence. This is semantic entailment, not keyword "
+         "matching. Understand paraphrases, ordinary spelling and grammar errors, "
+         "aliases, inflections, and equivalent wording. Do not infer a relation "
+         "merely because both entities occur in the text. Respect clause boundaries, "
+         "speaker, attribution, time, tense, modality, uncertainty, and negation. "
+         "A claim is supported only when the source entails that exact relationship "
+         "with the same polarity and relevant time scope. If contradicted, return "
+         "contradicted. If unclear, return insufficient. Never use world knowledge. "
+         'Return ONLY JSON: {"results":[{"index":0,"verdict":"supported|contradicted|'
+         'insufficient","evidence_quote":"exact verbatim source substring or empty",'
+         '"reason":"short explanation"}]}. For supported claims, evidence_quote MUST '
+         "be copied verbatim from source_evidence and be the shortest span that "
+         "demonstrates the relationship. Return exactly one result per claim index."),
+        ("human", json.dumps(payload, ensure_ascii=False)),
+    ]
+    response = Extractor.invoke(messages)
+    content = response.content if hasattr(response, "content") else response
+    if isinstance(content, list):
+        content = "".join(
+            item.get("text", "") if isinstance(item, dict) else str(item)
+            for item in content
+        )
+    if not isinstance(content, str):
+        raise ValueError("Evidence verifier returned a non-text response.")
+    cleaned = content.strip()
+    cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", cleaned, flags=re.IGNORECASE)
+    decoded = json.loads(cleaned)
+    results = decoded.get("results") if isinstance(decoded, dict) else decoded
+    if not isinstance(results, list) or len(results) != len(relationships):
+        raise ValueError("Evidence verifier returned an incomplete result set.")
+    by_index = {
+        item.get("index"): item for item in results
+        if isinstance(item, dict) and isinstance(item.get("index"), int)
+    }
+    if set(by_index) != set(range(len(relationships))):
+        raise ValueError("Evidence verifier returned missing or duplicate claim indexes.")
+    return [by_index[index] for index in range(len(relationships))]
