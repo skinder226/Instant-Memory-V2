@@ -329,7 +329,12 @@ class MemoryIntegrityEngine:
             if event_match:
                 event_name = event_match.group(1).strip()
                 words = event_name.split()
-                while words and words[0].casefold() in {"the", "a", "an", "that", "this"}:
+                leading_noise = {
+                    "the", "a", "an", "that", "this", "at", "in", "during",
+                    "after", "before", "user", "attended", "attend", "joined",
+                    "join", "went", "participated", "participate", "held", "had",
+                }
+                while words and words[0].casefold() in leading_noise:
                     words.pop(0)
                 event_name = " ".join(words)
                 participants = details.get("participants") or []
