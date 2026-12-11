@@ -142,7 +142,7 @@ def test_semantic_missing_is_a_relationship_is_repaired_from_evidence():
     assert result.memory["relationships"] == [{
         "subject": "Python",
         "predicate": "IS_A",
-        "object": "programming language",
+        "object": "Programming language",
     }]
     assert result.memory["semantic_details"]["supporting_evidence"] == [
         "Python is a programming language."
