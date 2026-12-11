@@ -47,7 +47,7 @@ def _digest(prefix: str, user_id: str, anchors: Mapping[str, Any]) -> str:
 def _event_anchor(memory: Mapping[str, Any], details: Mapping[str, Any]) -> str:
     metadata = memory.get("metadata")
     metadata = metadata if isinstance(metadata, Mapping) else {}
-    explicit = metadata.get("event_name") or details.get("context")
+    explicit = metadata.get("event_name")
     if isinstance(explicit, str) and explicit.strip():
         return _normalize(explicit)
 
@@ -57,7 +57,7 @@ def _event_anchor(memory: Mapping[str, Any], details: Mapping[str, Any]) -> str:
     ).casefold()
     for noun in sorted(_EVENT_NOUNS, key=len, reverse=True):
         match = re.search(
-            r"((?:[a-z0-9][a-z0-9'-]*\s+){0,4})" + re.escape(noun) + r"\b",
+            r"((?:[a-z0-9][a-z0-9'-]*\\s+){0,4})" + re.escape(noun) + r"\\b",
             text,
         )
         if not match:
@@ -68,7 +68,9 @@ def _event_anchor(memory: Mapping[str, Any], details: Mapping[str, Any]) -> str:
         anchor = " ".join(words)
         if anchor:
             return anchor
-    return ""
+
+    context = details.get("context")
+    return _normalize(context) if isinstance(context, str) else ""
 
 
 def assign_typed_identity(
@@ -121,12 +123,15 @@ def assign_typed_identity(
         ).strip("|")
         location_key = _normalize(location)
         if anchor and (date_key or location_key or participant_key):
-            anchors = {
-                "anchor": anchor,
-                "date": date_key,
-                "location": location_key,
-                "participants": participant_key,
-            }
+            # Prefer a date as the stable discriminator. A follow-up extraction
+            # may omit participants or location even though it refers to the
+            # same event; including optional fields would generate a new ID.
+            if date_key:
+                anchors = {"anchor": anchor, "date": date_key}
+            elif location_key:
+                anchors = {"anchor": anchor, "location": location_key}
+            else:
+                anchors = {"anchor": anchor, "participants": participant_key}
             details["event_id"] = _digest("evt", user_id.strip(), anchors)
             metadata["identity_resolution"] = {
                 "kind": "event",
