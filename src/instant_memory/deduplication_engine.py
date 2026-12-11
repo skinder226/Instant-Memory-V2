@@ -2090,26 +2090,20 @@ class DeduplicationEngine:
             # programming language vs. Python USED_IN software development).
             # Keep both rather than allowing category/tag/vector overlap to
             # turn one proposition into an UPDATE of the other.
-            incoming_slots = {
-                (
-                    _normalise_entity(relation.subject),
-                    self._canonical_predicate(relation.predicate),
-                )
+            incoming_subjects = {
+                _normalise_entity(relation.subject)
                 for relation in incoming.relationships
             }
-            existing_slots = {
-                (
-                    _normalise_entity(str(relation.get("subject", ""))),
-                    self._canonical_predicate(str(relation.get("predicate", ""))),
-                )
+            existing_subjects = {
+                _normalise_entity(str(relation.get("subject", "")))
                 for relation in other.raw.get("relationships", [])
                 if isinstance(relation, Mapping)
             }
             distinct_propositions = bool(
                 typed_relation == "generic"
-                and incoming_slots
-                and existing_slots
-                and incoming_slots.isdisjoint(existing_slots)
+                and incoming_subjects
+                and existing_subjects
+                and incoming_subjects.isdisjoint(existing_subjects)
                 and not same_normalized_content
             )
             if distinct_propositions:
