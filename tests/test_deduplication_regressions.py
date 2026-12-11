@@ -48,6 +48,59 @@ def test_different_ages_are_not_duplicates():
     assert decision.operation not in {"duplicate", "no_op"}
 
 
+def make_semantic_memory(memory_id: str, content: str, subject: str, predicate: str, object_: str) -> MemorySchema:
+    return MemorySchema.model_validate({
+        "memory_id": memory_id,
+        "user_id": "semantic-test-user",
+        "memory_type": "semantic",
+        "content": content,
+        "summary": content,
+        "category": "Programming Languages",
+        "entities": [
+            {"name": subject, "type": "Concept"},
+            {"name": object_, "type": "Concept"},
+        ],
+        "relationships": [{
+            "subject": subject,
+            "predicate": predicate,
+            "object": object_,
+        }],
+        "confidence": 0.99,
+        "importance": 0.7,
+        "stability": "stable",
+        "reusability": "high",
+    })
+
+
+def test_distinct_semantic_relationships_are_saved_as_separate_facts():
+    existing = make_semantic_memory(
+        "python-language",
+        "Python is a programming language.",
+        "Python",
+        "IS_A",
+        "programming language",
+    )
+    incoming = make_semantic_memory(
+        "python-software-use",
+        "Python is widely used for software development.",
+        "software development",
+        "USES",
+        "Python",
+    )
+    engine = object.__new__(DeduplicationEngine)
+    candidate = MemoryCandidate(
+        _record(existing.model_dump(mode="python")),
+        "semantic-regression-test",
+    )
+
+    decision = engine._decide(
+        incoming,
+        engine._evaluate(incoming, [candidate]),
+    )
+
+    assert decision.operation == "new", repr(decision)
+
+
 def test_same_age_is_duplicate():
     old = make_age_memory("age-19-old", 19)
     new = make_age_memory("age-19-new", 19)
