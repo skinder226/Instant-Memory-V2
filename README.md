@@ -141,14 +141,19 @@ user-mentioned event/fact time, and application-managed validity remain
 separate fields.
 
 Deduplication is conservative across these types. Different memory types do
-not update one another. Events and procedures are compared by explicit identity
-when available; missing or conflicting identity/structure is kept separate
-or queued for review rather than silently merged. Compatible event details are
+not update one another. The application generates deterministic, user-scoped
+event IDs from an event label plus a date; when no date exists, it requires a
+location and multiple participants. It generates procedure IDs from the
+normalized procedure name and purpose. Events without strong anchors remain
+unlinked rather than being guessed. Same-event conflicts are retained as
+separate source records and queued for review. Compatible event details are
 merged in order, and procedure updates keep the previous typed version in
-`metadata.memory_type_history`. Legacy documents without typed details remain
-readable. MongoDB remains authoritative; Pinecone receives serialized typed
-details, while Neo4j projects events, ordered event actions, procedures, and
-ordered procedure steps into user-scoped graph nodes.
+`metadata.memory_type_history`. Neo4j shares the parent event/procedure node
+across observations, while event actions and procedure steps remain scoped to
+their source memory so conflicting versions retain provenance. Legacy documents
+without typed details remain readable. MongoDB remains authoritative; Pinecone
+receives serialized typed details, while Neo4j projects typed events and
+procedures into user-scoped graph nodes.
 
 The outbox stores one row per user/memory with independent Pinecone and Neo4j
 states. Workers claim target work with an expiring lease, a claim token, and a
