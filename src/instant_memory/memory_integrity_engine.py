@@ -295,7 +295,13 @@ class MemoryIntegrityEngine:
                 if subject and obj:
                     self._ensure_entity(entities, subject, "Concept", repairs, evidence)
                     self._ensure_entity(entities, obj, "Concept", repairs, evidence)
-                    expected = {"subject": subject, "predicate": "IS_A", "object": obj}
+                    subject_entity = self._find_entity(entities, subject)
+                    object_entity = self._find_entity(entities, obj)
+                    expected = {
+                        "subject": subject_entity["name"] if subject_entity else subject,
+                        "predicate": "IS_A",
+                        "object": object_entity["name"] if object_entity else obj,
+                    }
                     if not any(
                         isinstance(rel, dict)
                         and self._norm(rel.get("subject")) == self._norm(subject)
@@ -389,7 +395,20 @@ class MemoryIntegrityEngine:
                 name = relation.get(endpoint)
                 if not isinstance(name, str) or not name.strip():
                     continue
-                if self._find_entity(entities, name):
+                matching_entity = self._find_entity(entities, name)
+                if matching_entity:
+                    canonical_name = matching_entity.get("name")
+                    if isinstance(canonical_name, str) and canonical_name != name:
+                        before = name
+                        relation[endpoint] = canonical_name
+                        repairs.append(self._repair(
+                            "canonicalize_relationship_endpoint",
+                            f"relationships[{index}].{endpoint}",
+                            before,
+                            canonical_name,
+                            "Aligned relationship endpoint spelling with its entity record.",
+                            evidence,
+                        ))
                     continue
                 is_implicit_user = (
                     endpoint == "subject"
