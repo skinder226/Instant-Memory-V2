@@ -21,6 +21,7 @@ import time
 from copy import deepcopy
 from typing import Any
 from .memory_integrity_engine import MemoryIntegrityEngine
+from .identity_resolution import assign_typed_identity
 from dotenv import load_dotenv
 from rapidfuzz import fuzz
 from rich import print
@@ -436,6 +437,10 @@ def _save_extracted_memories(
                 if isinstance(metadata, dict):
                     metadata["explicit_correction"] = True
 
+            # Assign deterministic event/procedure identity before validation so
+            # related extracted claims can be validated as one dependency group.
+            memory = assign_typed_identity(memory, user_id=user_id.strip())
+
             # Run memory integrity checks and evidence-backed repairs.
             integrity_result = _integrity_engine.process(
                 memory,
@@ -470,6 +475,84 @@ def _save_extracted_memories(
             prepared.append((raw_memory, document, None))
         except Exception as exc:
             prepared.append((raw_memory, None, exc))
+
+    # Claims that describe the same identified event/procedure, or explicitly
+    # reference one another, form a validation dependency group. If one member
+    # is invalid, do not persist only the valid-looking remainder.
+    parent = list(range(len(prepared)))
+
+    def find_group(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def join_groups(left: int, right: int) -> None:
+        left_root, right_root = find_group(left), find_group(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    dependency_owners: dict[tuple[str, str], int] = {}
+    dependency_refs: list[tuple[int, tuple[str, str]]] = []
+    for index, (raw_memory, document, _error) in enumerate(prepared):
+        candidate = document if isinstance(document, dict) else raw_memory
+        if not isinstance(candidate, dict):
+            continue
+        for detail_field, identity_field, kind in (
+            ("episodic_details", "event_id", "event"),
+            ("procedural_details", "procedure_id", "procedure"),
+        ):
+            details = candidate.get(detail_field)
+            if not isinstance(details, dict):
+                continue
+            identity = details.get(identity_field)
+            if isinstance(identity, str) and identity.strip():
+                dependency_refs.append((index, (kind, identity.strip())))
+            related = details.get("related_memory_ids")
+            if isinstance(related, list):
+                dependency_refs.extend(
+                    (index, ("memory", str(value)))
+                    for value in related if value
+                )
+        memory_id = candidate.get("memory_id")
+        if isinstance(memory_id, str) and memory_id.strip():
+            dependency_owners[("memory", memory_id.strip())] = index
+
+    for index, key in dependency_refs:
+        owner = dependency_owners.get(key)
+        if owner is not None:
+            join_groups(index, owner)
+        previous = dependency_owners.get(("dependency", key[0] + ":" + key[1]))
+        if previous is not None:
+            join_groups(index, previous)
+        else:
+            dependency_owners[("dependency", key[0] + ":" + key[1])] = index
+
+    groups: dict[int, list[int]] = {}
+    for index in range(len(prepared)):
+        groups.setdefault(find_group(index), []).append(index)
+
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        failed_member = next(
+            (prepared[index] for index in indexes if prepared[index][2] is not None),
+            None,
+        )
+        if failed_member is None:
+            continue
+        failure_reason = (
+            "A connected memory in this extracted batch failed validation; "
+            "the dependent group was withheld to prevent a partial event/procedure."
+        )
+        for index in indexes:
+            raw_memory, document, error = prepared[index]
+            if document is not None:
+                prepared[index] = (
+                    raw_memory,
+                    None,
+                    ValueError(failure_reason),
+                )
 
     outcomes: list[dict[str, Any]] = []
 
