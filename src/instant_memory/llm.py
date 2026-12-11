@@ -117,7 +117,7 @@ def verify_relationship_evidence(
 
             cleaned = content.strip()
             cleaned = re.sub(
-                r"^\\s*```(?:json)?\\s*|\\s*```$",
+                r"^\s*```(?:json)?\s*|\s*```$",
                 "",
                 cleaned,
                 flags=re.IGNORECASE,
