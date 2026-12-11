@@ -411,6 +411,29 @@ class MemoryIntegrityEngine:
                 name = relation.get(endpoint)
                 if not isinstance(name, str) or not name.strip():
                     continue
+                if endpoint == "subject":
+                    normalized_subject = self._norm(name)
+                    canonical_subject = None
+                    if speaker == "user" and normalized_subject in {
+                        "i", "me", "my", "myself", "the user", "user",
+                    }:
+                        canonical_subject = "User"
+                    elif speaker == "assistant" and normalized_subject in {
+                        "i", "me", "my", "myself", "the assistant", "assistant",
+                    }:
+                        canonical_subject = "Assistant"
+                    if canonical_subject and canonical_subject != name:
+                        before = name
+                        name = canonical_subject
+                        relation[endpoint] = canonical_subject
+                        repairs.append(self._repair(
+                            "normalize_speaker_entity",
+                            f"relationships[{index}].{endpoint}",
+                            before,
+                            canonical_subject,
+                            "Resolved a first-person relationship subject to the authenticated speaker.",
+                            evidence,
+                        ))
                 matching_entity = self._find_entity(entities, name)
                 if matching_entity:
                     canonical_name = matching_entity.get("name")
@@ -426,12 +449,7 @@ class MemoryIntegrityEngine:
                             evidence,
                         ))
                     continue
-                is_implicit_user = (
-                    endpoint == "subject"
-                    and speaker == "user"
-                                       and self._norm(name) in {"user", "the user", "i", "me"}
-                )
-                if is_implicit_user or self._mentioned(name, evidence):
+                if self._mentioned(name, evidence):
                     entity_type = "Person" if self._norm(name) in {"user", "assistant"} else self._infer_entity_type(
                         name, str(relation.get("predicate", ""))
                     )
