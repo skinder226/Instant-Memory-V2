@@ -1,20 +1,21 @@
+"""Evidence-driven structural and semantic checks for extracted memories.
 
-"""Evidence-driven integrity checks and safe repairs for extracted memories."""
-
+Repairs are intentionally conservative: an endpoint or relationship is added
+only when the original input explicitly supports it. Ambiguous structures are
+reported, never silently guessed.
+"""
 from __future__ import annotations
 
 import re
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from .deduplication_engine import normalize_relationship_predicate
 
 
 @dataclass(frozen=True)
 class EvidenceRule:
-    """A deterministic rule for extracting an explicit relationship."""
-
     name: str
     memory_types: tuple[str, ...]
     patterns: tuple[str, ...]
@@ -33,10 +34,7 @@ class IntegrityResult:
 
     @property
     def has_blocking_issues(self) -> bool:
-        return any(
-            issue["severity"] == "blocking"
-            for issue in self.issues
-        )
+        return any(issue["severity"] == "blocking" for issue in self.issues)
 
     @property
     def status(self) -> str:
@@ -50,32 +48,83 @@ class IntegrityResult:
 
 
 class MemoryIntegrityEngine:
-    """
-    Checks extracted memory structure and applies only evidence-backed repairs.
+    """Validate entity/relationship integrity and typed-memory invariants."""
 
-    This engine runs before MemoryFactory. MemoryFactory remains responsible
-    for final Pydantic schema validation and ingestion validation.
-    """
+    VERSION = "2.0"
 
-    VERSION = "1.0"
-
-    EVIDENCE_RULES = (
+    # These patterns cover deterministic, high-precision statements. They are
+    # not intended to replace the extractor or infer arbitrary relationships.
+    _USER_RULES = (
         EvidenceRule(
-            name="explicit_user_age",
-            memory_types=("personal",),
-            patterns=(
+            "explicit_user_age", ("personal",),
+            (
                 r"\bmy\s+age\s+is\s+(?P<value>\d{1,3})\b",
                 r"\bi\s+am\s+(?P<value>\d{1,3})\s+years?\s+old\b",
                 r"\bi['’]m\s+(?P<value>\d{1,3})\s+years?\s+old\b",
                 r"\bthe\s+user\s+is\s+(?P<value>\d{1,3})\s+years?\s+old\b",
             ),
-            subject="User",
-            subject_type="Person",
-            predicate="HAS_AGE",
-            min_value=0,
-            max_value=130,
+            "User", "Person", "HAS_AGE", 0, 130,
+        ),
+        EvidenceRule(
+            "explicit_user_employment", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:currently\s+)?work(?:s)?\s+at\s+(?P<value>[A-Z][\w&.' -]{1,60}?)(?=[,.!?;]|$)",
+                r"\b(?:i|the user)\s+(?:am|is)\s+employed\s+by\s+(?P<value>[A-Z][\w&.' -]{1,60}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "WORKS_AT",
+        ),
+        EvidenceRule(
+            "explicit_user_residence", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:currently\s+)?live(?:s)?\s+in\s+(?P<value>[A-Z][\w .' -]{1,60}?)(?=[,.!?;]|$)",
+                r"\b(?:i|the user)\s+(?:am|is)\s+based\s+in\s+(?P<value>[A-Z][\w .' -]{1,60}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "LIVES_IN",
+        ),
+        EvidenceRule(
+            "explicit_user_tool_use", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:currently\s+)?use\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "USES",
+        ),
+        EvidenceRule(
+            "explicit_user_preference", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "LIKES",
+        ),
+        EvidenceRule(
+            "explicit_user_dislike", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:do not|don't|does not|doesn't|never)\s+(?:like|likes|use|uses|prefer|prefers)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "DOES_NOT_LIKE",
         ),
     )
+
+    _PREDICATE_CUES = {
+        "HAS_AGE": (r"\bage\s+is\b", r"\byears?\s+old\b"),
+        "WORKS_AT": (r"\bwork(?:s|ed)?\s+at\b", r"\bemployed\s+by\b"),
+        "LIVES_IN": (r"\blive(?:s|d)?\s+in\b", r"\bbased\s+in\b"),
+        "USES": (r"\buse(?:s|d|ing)?\b",),
+        "LIKES": (r"\b(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\b",),
+        "IS_A": (r"\bis\s+(?:a|an)\b", r"\bare\s+(?:a|an)\b"),
+        "LOCATED_IN": (r"\b(?:located|based)\s+in\b", r"\bin\b", r"\bat\b"),
+        "ATTENDED": (r"\b(?:attend|attended|joined|participated\s+in|went\s+to)\b",),
+        "FOLLOWS_PROCEDURE": (r"\b(?:follow|follows|followed|use|uses)\b",),
+        "DOES_NOT_USE": (r"\b(?:do not|don't|does not|doesn't|never)\s+use\b",),
+        "DOES_NOT_LIKE": (r"\b(?:do not|don't|does not|doesn't|never)\s+(?:like|prefer|enjoy)\b",),
+    }
+
+    _NEGATIVE_PREDICATES = {
+        "USES": ("DOES_NOT_USE", r"\b(?:do not|don't|does not|doesn't|never)\s+use\b"),
+        "LIKES": ("DOES_NOT_LIKE", r"\b(?:do not|don't|does not|doesn't|never)\s+(?:like|prefer|enjoy)\b"),
+        "WORKS_AT": ("DOES_NOT_WORK_AT", r"\b(?:do not|don't|does not|doesn't|never)\s+work\s+at\b"),
+        "LIVES_IN": ("DOES_NOT_LIVE_IN", r"\b(?:do not|don't|does not|doesn't|never)\s+live\s+in\b"),
+        "ATTENDED": ("DID_NOT_ATTEND", r"\b(?:did not|didn't|never)\s+(?:attend|join|participate|go)\b"),
+    }
 
     def process(
         self,
@@ -86,179 +135,534 @@ class MemoryIntegrityEngine:
     ) -> IntegrityResult:
         if not isinstance(memory, dict):
             raise TypeError("MemoryIntegrityEngine expects a dictionary.")
-
         if speaker not in {"user", "assistant", "system"}:
             raise ValueError("speaker must be user, assistant, or system.")
 
         document = deepcopy(memory)
         issues: list[dict[str, Any]] = []
         repairs: list[dict[str, Any]] = []
-
         source = document.get("source")
         if source is None:
             source = {}
             document["source"] = source
-
         if not isinstance(source, dict):
-            issues.append(self._issue(
-                "invalid_source",
-                "source must be an object.",
-                "source",
-                "blocking",
-            ))
+            issues.append(self._issue("invalid_source", "source must be an object.", "source", "blocking"))
             source = {}
 
-        original_evidence = (
-            evidence
-            if isinstance(evidence, str) and evidence.strip()
-            else source.get("evidence")
-        )
-        original_evidence = (
-            original_evidence
-            if isinstance(original_evidence, str)
-            else ""
-        )
+        evidence_text = evidence if isinstance(evidence, str) and evidence.strip() else source.get("evidence")
+        evidence_text = evidence_text if isinstance(evidence_text, str) else ""
+        content = document.get("content")
+        content_text = content if isinstance(content, str) else ""
+        support_text = evidence_text or content_text
 
         entities = document.setdefault("entities", [])
         relationships = document.setdefault("relationships", [])
-
-        if not isinstance(entities, list):
-            issues.append(self._issue(
-                "invalid_entities",
-                "entities must be a list.",
-                "entities",
-                "blocking",
-            ))
-            entities = None
-
-        if not isinstance(relationships, list):
-            issues.append(self._issue(
-                "invalid_relationships",
-                "relationships must be a list.",
-                "relationships",
-                "blocking",
-            ))
-            relationships = None
-
         metadata = document.setdefault("metadata", {})
+        if not isinstance(entities, list):
+            issues.append(self._issue("invalid_entities", "entities must be a list.", "entities", "blocking"))
+            entities = []
+        if not isinstance(relationships, list):
+            issues.append(self._issue("invalid_relationships", "relationships must be a list.", "relationships", "blocking"))
+            relationships = []
         if not isinstance(metadata, dict):
-            issues.append(self._issue(
-                "invalid_metadata",
-                "metadata must be an object.",
-                "metadata",
-                "blocking",
-            ))
-            metadata = None
+            issues.append(self._issue("invalid_metadata", "metadata must be an object.", "metadata", "blocking"))
+            metadata = {}
+            document["metadata"] = metadata
 
-        if entities is not None:
-            self._inspect_entities(entities, issues, repairs)
-
-        if relationships is not None:
-            self._inspect_relationships(relationships, issues, repairs)
-
-        if (
-            entities is not None
-            and relationships is not None
-            and original_evidence
-        ):
-            self._apply_evidence_rules(
-                document,
-                entities,
-                relationships,
-                speaker,
-                original_evidence,
-                repairs,
-            )
-
-            self._deduplicate_entities(entities, repairs)
-            self._deduplicate_relationships(relationships, repairs)
-
-            self._check_relationship_subjects(
-                entities,
-                relationships,
-                issues,
-            )
-
-        if metadata is not None:
-            metadata["integrity_report"] = {
-                "engine_version": self.VERSION,
-                "status": (
-                    "invalid"
-                    if any(
-                        issue["severity"] == "blocking"
-                        for issue in issues
-                    )
-                    else "repaired"
-                    if repairs
-                    else "valid_with_warnings"
-                    if issues
-                    else "clean"
-                ),
-                "issues": deepcopy(issues),
-                "repairs": deepcopy(repairs),
-            }
-
-        return IntegrityResult(
-            memory=document,
-            issues=issues,
-            repairs=repairs,
+        self._inspect_entities(entities, issues, repairs)
+        self._inspect_relationships(relationships, issues, repairs)
+        self._apply_evidence_rules(document, entities, relationships, speaker, support_text, repairs)
+        self._repair_or_flag_relationship_endpoints(
+            entities, relationships, support_text, speaker, repairs, issues
         )
+        self._check_relationship_evidence(
+            relationships, support_text, speaker, metadata, repairs, issues
+        )
+        self._check_orphan_entities(
+            document, entities, relationships, support_text, issues
+        )
+        self._validate_typed_memory(document, entities, support_text, repairs, issues)
+        self._deduplicate_entities(entities, repairs)
+        self._deduplicate_relationships(relationships, repairs)
 
-    def _inspect_entities(
+        status = (
+            "invalid" if any(item["severity"] == "blocking" for item in issues)
+            else "repaired" if repairs
+            else "valid_with_warnings" if issues
+            else "clean"
+        )
+        metadata["integrity_report"] = {
+            "engine_version": self.VERSION,
+            "status": status,
+            "issues": deepcopy(issues),
+            "repairs": deepcopy(repairs),
+            "evidence_checked": bool(support_text),
+        }
+        return IntegrityResult(document, issues, repairs)
+
+    def _apply_evidence_rules(
         self,
+        document: dict[str, Any],
         entities: list[Any],
-        issues: list[dict[str, Any]],
+        relationships: list[Any],
+        speaker: str,
+        evidence: str,
         repairs: list[dict[str, Any]],
     ) -> None:
-        for index, entity in enumerate(entities):
-            if not isinstance(entity, dict):
+        memory_type = document.get("memory_type")
+        if not evidence:
+            return
+        for rule in self._USER_RULES:
+            if memory_type not in rule.memory_types or speaker != "user":
+                continue
+            match = next(
+                (re.search(pattern, evidence, flags=re.IGNORECASE) for pattern in rule.patterns
+                 if re.search(pattern, evidence, flags=re.IGNORECASE)),
+                None,
+            )
+            if match is None:
+                continue
+            value = match.group("value").strip().strip(" .,!?:;")
+            if not value:
+                continue
+            if rule.min_value is not None or rule.max_value is not None:
+                try:
+                    number = int(value)
+                except ValueError:
+                    continue
+                if (rule.min_value is not None and number < rule.min_value) or (
+                    rule.max_value is not None and number > rule.max_value
+                ):
+                    continue
+                value = str(number)
+
+            predicate = normalize_relationship_predicate(rule.predicate)
+            expected = {"subject": rule.subject, "predicate": predicate, "object": value}
+            self._ensure_entity(entities, rule.subject, rule.subject_type, repairs, evidence)
+            self._ensure_entity(
+                entities, value, self._infer_entity_type(value, predicate),
+                repairs, evidence,
+            )
+            matches = [
+                index for index, relation in enumerate(relationships)
+                if isinstance(relation, dict)
+                and self._norm(relation.get("subject")) == self._norm(rule.subject)
+                and normalize_relationship_predicate(str(relation.get("predicate", ""))) == predicate
+            ]
+            if matches:
+                index = matches[0]
+                before = deepcopy(relationships[index])
+                relationships[index] = expected
+                if before != expected:
+                    repairs.append(self._repair(
+                        rule.name, f"relationships[{index}]", before, expected,
+                        "Reconciled the extracted relation to the explicit source statement.",
+                        evidence,
+                    ))
+                for duplicate_index in reversed(matches[1:]):
+                    removed = relationships.pop(duplicate_index)
+                    repairs.append(self._repair(
+                        "remove_duplicate_evidence_relationship",
+                        f"relationships[{duplicate_index}]", removed, None,
+                        "Removed a repeated relation for the same explicitly stated fact.",
+                        evidence,
+                    ))
+            else:
+                relationships.append(expected)
+                repairs.append(self._repair(
+                    rule.name, "relationships", None, expected,
+                    "Added a relation directly supported by the original input.",
+                    evidence,
+                ))
+
+        # Generic semantic copula: "X is a Y". Both endpoint strings must be
+        # present in the source; no relation is inferred from entity co-occurrence.
+        if memory_type == "semantic":
+            match = re.search(
+                r"\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\s+[A-Z][A-Za-z0-9_.+#-]*)*)\s+is\s+(?:a|an)\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
+                evidence,
+            )
+            if match:
+                subject = match.group("subject").strip()
+                obj = match.group("object").strip()
+                if subject and obj:
+                    self._ensure_entity(entities, subject, "Concept", repairs, evidence)
+                    self._ensure_entity(entities, obj, "Concept", repairs, evidence)
+                    expected = {"subject": subject, "predicate": "IS_A", "object": obj}
+                    if not any(
+                        isinstance(rel, dict)
+                        and self._norm(rel.get("subject")) == self._norm(subject)
+                        and normalize_relationship_predicate(str(rel.get("predicate", ""))) == "IS_A"
+                        and self._norm(rel.get("object")) == self._norm(obj)
+                        for rel in relationships
+                    ):
+                        relationships.append(expected)
+                        repairs.append(self._repair(
+                            "explicit_semantic_is_a", "relationships", None, expected,
+                            "Added an IS_A relation explicitly expressed in the source.",
+                            evidence,
+                        ))
+
+    def _repair_or_flag_relationship_endpoints(
+        self,
+        entities: list[Any],
+        relationships: list[Any],
+        evidence: str,
+        speaker: str,
+        repairs: list[dict[str, Any]],
+        issues: list[dict[str, Any]],
+    ) -> None:
+        for index, relation in enumerate(relationships):
+            if not isinstance(relation, dict):
+                continue
+            for endpoint in ("subject", "object"):
+                name = relation.get(endpoint)
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                if self._find_entity(entities, name):
+                    continue
+                is_implicit_user = (
+                    endpoint == "subject"
+                    and speaker == "user"
+                                       and self._norm(name) in {"user", "the user", "i", "me"}
+                )
+                if is_implicit_user or self._mentioned(name, evidence):
+                    entity_type = "Person" if self._norm(name) in {"user", "assistant"} else self._infer_entity_type(
+                        name, str(relation.get("predicate", ""))
+                    )
+                    self._ensure_entity(entities, name, entity_type, repairs, evidence)
+                else:
+                    issues.append(self._issue(
+                        "relationship_endpoint_missing_entity",
+                        f"Relationship {endpoint} {name!r} is not represented by a source-supported entity.",
+                        f"relationships[{index}].{endpoint}",
+                        "blocking",
+                    ))
+
+    def _check_relationship_evidence(
+        self,
+        relationships: list[Any],
+        evidence: str,
+        speaker: str,
+        metadata: dict[str, Any],
+        repairs: list[dict[str, Any]],
+        issues: list[dict[str, Any]],
+    ) -> None:
+        polarity = metadata.get("polarity")
+        for index, relation in enumerate(relationships):
+            if not isinstance(relation, dict):
+                continue
+            subject = str(relation.get("subject", ""))
+            obj = str(relation.get("object", ""))
+            predicate = normalize_relationship_predicate(str(relation.get("predicate", "")))
+            if not evidence:
                 issues.append(self._issue(
-                    "invalid_entity",
-                    "Entity entries must be objects.",
-                    f"entities[{index}]",
-                    "blocking",
+                    "relationship_without_source_evidence",
+                    "Relationship cannot be checked because source evidence is missing.",
+                    f"relationships[{index}]",
+                    "warning",
                 ))
                 continue
 
-            name = entity.get("name")
-            entity_type = entity.get("type")
+            negative_rewrite = self._NEGATIVE_PREDICATES.get(predicate)
+            if negative_rewrite and re.search(negative_rewrite[1], evidence, re.IGNORECASE):
+                before = relation.get("predicate")
+                relation["predicate"] = negative_rewrite[0]
+                metadata["polarity"] = "negative"
+                repairs.append(self._repair(
+                    "preserve_explicit_negation",
+                    f"relationships[{index}].predicate",
+                    before,
+                    negative_rewrite[0],
+                    "The source explicitly negates this relationship; the graph predicate must preserve that polarity.",
+                    evidence,
+                ))
+                predicate = negative_rewrite[0]
+                polarity = "negative"
 
-            if not isinstance(name, str) or not name.strip():
+            if polarity == "negative" and not self._contains_negation(evidence):
                 issues.append(self._issue(
-                    "invalid_entity_name",
-                    "Entity name must be a non-empty string.",
-                    f"entities[{index}].name",
+                    "unsupported_negative_polarity",
+                    "metadata.polarity is negative but the source evidence contains no clear negation.",
+                    "metadata.polarity",
+                    "blocking",
+                ))
+            elif polarity == "positive" and self._contains_negation(evidence):
+                issues.append(self._issue(
+                    "polarity_evidence_mismatch",
+                    "metadata.polarity is positive while the source contains negation; verify the extracted claim.",
+                    "metadata.polarity",
                     "blocking",
                 ))
 
-            if not isinstance(entity_type, str) or not entity_type.strip():
+            cues = self._PREDICATE_CUES.get(predicate)
+            subject_supported = (
+                self._mentioned(subject, evidence)
+                or (speaker == "user" and self._norm(subject) in {"user", "the user", "i", "me"})
+            )
+            object_supported = self._mentioned(obj, evidence)
+            cue_supported = bool(cues and any(
+                re.search(pattern, evidence, re.IGNORECASE) for pattern in cues
+            ))
+            if cues and not (subject_supported and object_supported and cue_supported):
                 issues.append(self._issue(
-                    "invalid_entity_type",
-                    "Entity type must be a non-empty string.",
-                    f"entities[{index}].type",
-                    "blocking",
-                ))
-
-        self._deduplicate_entities(entities, repairs)
-
-    def _inspect_relationships(
-        self,
-        relationships: list[Any],
-        issues: list[dict[str, Any]],
-        repairs: list[dict[str, Any]],
-    ) -> None:
-        for index, relationship in enumerate(relationships):
-            if not isinstance(relationship, dict):
-                issues.append(self._issue(
-                    "invalid_relationship",
-                    "Relationship entries must be objects.",
+                    "relationship_not_supported_by_evidence",
+                    "The source does not clearly support this subject-predicate-object relationship.",
                     f"relationships[{index}]",
                     "blocking",
                 ))
-                continue
+            elif not cues and not (subject_supported and object_supported):
+                issues.append(self._issue(
+                    "relationship_evidence_ambiguous",
+                    "Relationship endpoints are not both explicit in the source; predicate support could not be verified.",
+                    f"relationships[{index}]",
+                    "warning",
+                ))
 
+    def _check_orphan_entities(
+        self,
+        document: Mapping[str, Any],
+        entities: list[Any],
+        relationships: list[Any],
+        evidence: str,
+        issues: list[dict[str, Any]],
+    ) -> None:
+        used = set()
+        for relation in relationships:
+            if isinstance(relation, dict):
+                used.update(self._norm(relation.get(key)) for key in ("subject", "object"))
+        details_fields = (
+            "episodic_details", "semantic_details", "procedural_details",
+        )
+        details_text = " ".join(
+            str(document.get(key) or "") for key in details_fields
+        )
+        searchable = f"{evidence} {document.get('content', '')} {details_text}"
+        for index, entity in enumerate(entities):
+            if not isinstance(entity, dict) or not isinstance(entity.get("name"), str):
+                continue
+            name = entity["name"]
+            if self._norm(name) in used:
+                continue
+            if self._mentioned(name, searchable):
+                continue
+            issues.append(self._issue(
+                "orphan_entity",
+                f"Entity {name!r} is not used by a relationship or supported typed detail.",
+                f"entities[{index}]",
+                "warning",
+            ))
+
+    def _validate_typed_memory(
+        self,
+        document: dict[str, Any],
+        entities: list[Any],
+        evidence: str,
+        repairs: list[dict[str, Any]],
+        issues: list[dict[str, Any]],
+    ) -> None:
+        memory_type = document.get("memory_type")
+        if memory_type == "semantic":
+            details = document.get("semantic_details")
+            if not isinstance(details, dict):
+                issues.append(self._issue(
+                    "semantic_details_missing",
+                    "Semantic memories require semantic_details.",
+                    "semantic_details",
+                    "blocking",
+                ))
+            else:
+                support = details.get("supporting_evidence")
+                if support is None:
+                    support = []
+                    details["supporting_evidence"] = support
+                if not isinstance(support, list):
+                    issues.append(self._issue(
+                        "semantic_supporting_evidence_invalid",
+                        "semantic_details.supporting_evidence must be a list.",
+                        "semantic_details.supporting_evidence",
+                        "blocking",
+                    ))
+                elif not support and evidence and details.get("assertion_status", "explicit") == "explicit":
+                    details["supporting_evidence"] = [evidence]
+                    repairs.append(self._repair(
+                        "attach_semantic_source_evidence",
+                        "semantic_details.supporting_evidence",
+                        support, [evidence],
+                        "Attached the exact source statement to an explicit semantic assertion.",
+                        evidence,
+                    ))
+            if not document.get("relationships"):
+                issues.append(self._issue(
+                    "semantic_relationship_missing",
+                    "Semantic memories require at least one supported relationship.",
+                    "relationships",
+                    "blocking",
+                ))
+
+        elif memory_type == "episodic":
+            details = document.get("episodic_details")
+            if not isinstance(details, dict):
+                issues.append(self._issue(
+                    "episodic_details_missing",
+                    "Episodic memories require episodic_details.",
+                    "episodic_details",
+                    "blocking",
+                ))
+                return
+            has_event_detail = any((
+                details.get("event_id"), details.get("participants"),
+                details.get("location"), details.get("actions"),
+                details.get("outcome"), details.get("context"),
+                (document.get("timespan") or {}).get("start")
+                if isinstance(document.get("timespan"), dict) else None,
+                (document.get("timespan") or {}).get("end")
+                if isinstance(document.get("timespan"), dict) else None,
+            ))
+            if not has_event_detail:
+                issues.append(self._issue(
+                    "episodic_event_detail_missing",
+                    "Episodic memories require at least one concrete event detail.",
+                    "episodic_details",
+                    "blocking",
+                ))
+            for field_name in ("participants",):
+                values = details.get(field_name) or []
+                if not isinstance(values, list):
+                    issues.append(self._issue(
+                        "episodic_participants_invalid",
+                        "Episodic participants must be a list.",
+                        f"episodic_details.{field_name}",
+                        "blocking",
+                    ))
+                    continue
+                for value in values:
+                    self._ensure_typed_entity(value, entities, evidence, repairs, issues,
+                                              f"episodic_details.{field_name}")
+            location = details.get("location")
+            if location:
+                self._ensure_typed_entity(location, entities, evidence, repairs, issues,
+                                          "episodic_details.location")
+            actions = details.get("actions") or []
+            if not isinstance(actions, list):
+                issues.append(self._issue(
+                    "episodic_actions_invalid",
+                    "Episodic actions must be a list.",
+                    "episodic_details.actions",
+                    "blocking",
+                ))
+            else:
+                orders = [item.get("order") for item in actions if isinstance(item, dict)]
+                if len(orders) != len(actions) or orders != sorted(set(orders)):
+                    issues.append(self._issue(
+                        "episodic_action_order_invalid",
+                        "Episodic actions must have unique, ascending order values.",
+                        "episodic_details.actions",
+                        "blocking",
+                    ))
+
+        elif memory_type == "procedural":
+            details = document.get("procedural_details")
+            if not isinstance(details, dict):
+                issues.append(self._issue(
+                    "procedural_details_missing",
+                    "Procedural memories require procedural_details.",
+                    "procedural_details",
+                    "blocking",
+                ))
+                return
+            steps = details.get("steps")
+            if not isinstance(steps, list) or not steps:
+                issues.append(self._issue(
+                    "procedural_steps_missing",
+                    "Procedural memories require at least one ordered step.",
+                    "procedural_details.steps",
+                    "blocking",
+                ))
+            else:
+                orders = [step.get("order") for step in steps if isinstance(step, dict)]
+                if len(orders) != len(steps) or orders != sorted(set(orders)):
+                    issues.append(self._issue(
+                        "procedural_step_order_invalid",
+                        "Procedure steps must have unique, ascending order values.",
+                        "procedural_details.steps",
+                        "blocking",
+                    ))
+                for index, step in enumerate(steps):
+                    if not isinstance(step, dict) or not isinstance(step.get("action"), str) or not step["action"].strip():
+                        issues.append(self._issue(
+                            "procedural_step_action_missing",
+                            "Every procedure step requires a non-empty action.",
+                            f"procedural_details.steps[{index}].action",
+                            "blocking",
+                        ))
+
+        elif memory_type == "temporal":
+            timespan = document.get("timespan")
+            has_period = isinstance(timespan, dict) and bool(timespan.get("start") or timespan.get("end"))
+            recurring = bool(re.search(r"\b(daily|weekly|monthly|yearly|every\s+(?:day|week|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday))\b", evidence, re.IGNORECASE))
+            if not has_period and not recurring:
+                issues.append(self._issue(
+                    "temporal_anchor_missing",
+                    "Temporal memories should include an explicit time span or recurring schedule.",
+                    "timespan",
+                    "warning",
+                ))
+
+        elif memory_type == "task":
+            # Tasks may be ongoing without a date or explicit status. Preserve
+            # them, but flag a completely unanchored task payload.
+            if not str(document.get("content") or "").strip():
+                issues.append(self._issue(
+                    "task_content_missing",
+                    "Task memories require non-empty content.",
+                    "content",
+                    "blocking",
+                ))
+
+    def _ensure_typed_entity(
+        self,
+        name: Any,
+        entities: list[Any],
+        evidence: str,
+        repairs: list[dict[str, Any]],
+        issues: list[dict[str, Any]],
+        path: str,
+    ) -> None:
+        if not isinstance(name, str) or not name.strip():
+            issues.append(self._issue(
+                "typed_entity_name_invalid", "Typed entity reference must be a non-empty string.",
+                path, "blocking",
+            ))
+            return
+        if self._find_entity(entities, name):
+            return
+        if self._mentioned(name, evidence):
+            self._ensure_entity(entities, name, self._infer_entity_type(name, ""), repairs, evidence)
+        else:
+            issues.append(self._issue(
+                "typed_entity_missing", f"Typed detail references {name!r}, which is not source-supported as an entity.",
+                path, "blocking",
+            ))
+
+    def _inspect_entities(self, entities, issues, repairs):
+        for index, entity in enumerate(entities):
+            if not isinstance(entity, dict):
+                issues.append(self._issue("invalid_entity", "Entity entries must be objects.", f"entities[{index}]", "blocking"))
+                continue
+            if not isinstance(entity.get("name"), str) or not entity["name"].strip():
+                issues.append(self._issue("invalid_entity_name", "Entity name must be a non-empty string.", f"entities[{index}].name", "blocking"))
+            if not isinstance(entity.get("type"), str) or not entity["type"].strip():
+                issues.append(self._issue("invalid_entity_type", "Entity type must be a non-empty string.", f"entities[{index}].type", "blocking"))
+        self._deduplicate_entities(entities, repairs)
+
+    def _inspect_relationships(self, relationships, issues, repairs):
+        for index, relation in enumerate(relationships):
+            if not isinstance(relation, dict):
+                issues.append(self._issue("invalid_relationship", "Relationship entries must be objects.", f"relationships[{index}]", "blocking"))
+                continue
             for field_name in ("subject", "predicate", "object"):
-                value = relationship.get(field_name)
+                value = relation.get(field_name)
                 if not isinstance(value, str) or not value.strip():
                     issues.append(self._issue(
                         f"invalid_relationship_{field_name}",
@@ -266,304 +670,155 @@ class MemoryIntegrityEngine:
                         f"relationships[{index}].{field_name}",
                         "blocking",
                     ))
-
-            predicate = relationship.get("predicate")
+            predicate = relation.get("predicate")
             if isinstance(predicate, str) and predicate.strip():
-                normalized = normalize_relationship_predicate(predicate)
-                if normalized != predicate:
-                    before = predicate
-                    relationship["predicate"] = normalized
+                canonical = normalize_relationship_predicate(predicate)
+                if canonical != predicate:
+                    relation["predicate"] = canonical
                     repairs.append(self._repair(
                         "normalize_relationship_predicate",
                         f"relationships[{index}].predicate",
-                        before,
-                        normalized,
-                        "Converted the predicate to its canonical form.",
-                        "",
+                        predicate, canonical,
+                        "Converted the predicate to its canonical form.", "",
                     ))
-
         self._deduplicate_relationships(relationships, repairs)
 
-    def _apply_evidence_rules(
-        self,
-        document: dict[str, Any],
-        entities: list[dict[str, Any]],
-        relationships: list[dict[str, Any]],
-        speaker: str,
-        evidence: str,
-        repairs: list[dict[str, Any]],
-    ) -> None:
-        memory_type = document.get("memory_type")
+    def _ensure_entity(self, entities, name, entity_type, repairs, evidence):
+        if self._find_entity(entities, name):
+            return
+        entity = {"name": str(name).strip(), "type": entity_type or "Concept"}
+        entities.append(entity)
+        repairs.append(self._repair(
+            "add_source_supported_entity", "entities", None, entity,
+            "Added an endpoint explicitly referenced by source evidence.", evidence,
+        ))
 
-        for rule in self.EVIDENCE_RULES:
-            if memory_type not in rule.memory_types:
+    def _find_entity(self, entities, name):
+        normalized = self._norm(name)
+        return next((
+            entity for entity in entities
+            if isinstance(entity, dict)
+            and self._norm(entity.get("name")) == normalized
+        ), None)
+
+    def _infer_entity_type(self, name, predicate):
+        value = str(name or "").strip()
+        if self._norm(value) in {"user", "assistant"}:
+            return "Person" if self._norm(value) == "user" else "Agent"
+        if re.fullmatch(r"\d{1,3}", value) and predicate == "HAS_AGE":
+            return "Age"
+        if re.search(r"\b\d{4}-\d{2}-\d{2}\b", value):
+            return "Date"
+        if predicate in {"WORKS_AT"}:
+            return "Organization"
+        if predicate in {"LIVES_IN", "LOCATED_IN"}:
+            return "Location"
+        if predicate in {"ATTENDED"}:
+            return "Event"
+        return "Concept"
+
+    def _check_orphan_entities(self, document, entities, relationships, evidence, issues):
+        used = set()
+        for relation in relationships:
+            if isinstance(relation, dict):
+                used.update(self._norm(relation.get(field)) for field in ("subject", "object"))
+        details = " ".join(
+            str(document.get(field) or "")
+            for field in ("episodic_details", "semantic_details", "procedural_details")
+        )
+        searchable = f"{evidence} {document.get('content', '')} {details}"
+        for index, entity in enumerate(entities):
+            if not isinstance(entity, dict) or not isinstance(entity.get("name"), str):
                 continue
-
-            if rule.subject == "User" and speaker != "user":
-                continue
-
-            match = None
-            for pattern in rule.patterns:
-                match = re.search(pattern, evidence, flags=re.IGNORECASE)
-                if match:
-                    break
-
-            if not match:
-                continue
-
-            raw_value = match.group("value")
-
-            try:
-                numeric_value = int(raw_value)
-            except (TypeError, ValueError):
-                continue
-
-            if (
-                rule.min_value is not None
-                and numeric_value < rule.min_value
-            ):
-                continue
-
-            if (
-                rule.max_value is not None
-                and numeric_value > rule.max_value
-            ):
-                continue
-
-            expected_object = str(numeric_value)
-            expected_subject = rule.subject
-            expected_predicate = normalize_relationship_predicate(
-                rule.predicate
-            )
-
-            matching_indexes = [
-                index
-                for index, relationship in enumerate(relationships)
-                if isinstance(relationship, dict)
-                and normalize_relationship_predicate(
-                    str(relationship.get("predicate", ""))
-                ) == expected_predicate
-                and self._normalize(
-                    str(relationship.get("subject", ""))
-                ) in {"user", "the user", "i", "me"}
-            ]
-
-            expected_relationship = {
-                "subject": expected_subject,
-                "predicate": expected_predicate,
-                "object": expected_object,
-            }
-
-            if matching_indexes:
-                first_index = matching_indexes[0]
-                before = deepcopy(relationships[first_index])
-
-                relationships[first_index] = expected_relationship
-
-                if before != expected_relationship:
-                    repairs.append(self._repair(
-                        rule.name,
-                        f"relationships[{first_index}]",
-                        before,
-                        expected_relationship,
-                        "The original input explicitly states this value.",
-                        evidence,
-                    ))
-
-                for index in reversed(matching_indexes[1:]):
-                    removed = relationships.pop(index)
-                    repairs.append(self._repair(
-                        "remove_duplicate_evidence_relationship",
-                        f"relationships[{index}]",
-                        removed,
-                        None,
-                        "Removed a duplicate relationship for the same fact.",
-                        evidence,
-                    ))
-            else:
-                relationships.append(expected_relationship)
-                repairs.append(self._repair(
-                    rule.name,
-                    "relationships",
-                    None,
-                    expected_relationship,
-                    "Added a relationship explicitly supported by the original input.",
-                    evidence,
+            name = entity["name"]
+            if self._norm(name) not in used and not self._mentioned(name, searchable):
+                issues.append(self._issue(
+                    "orphan_entity",
+                    f"Entity {name!r} is not referenced by a relationship or supported typed detail.",
+                    f"entities[{index}]",
+                    "warning",
                 ))
 
-            user_entity = next(
-                (
-                    entity for entity in entities
-                    if isinstance(entity, dict)
-                    and self._normalize(str(entity.get("name", ""))) == "user"
-                ),
-                None,
-            )
-
-            if user_entity is None:
-                new_entity = {
-                    "name": rule.subject,
-                    "type": rule.subject_type,
-                }
-                entities.append(new_entity)
-                repairs.append(self._repair(
-                    "add_relationship_subject_entity",
-                    "entities",
-                    None,
-                    new_entity,
-                    "Added the subject entity required by the explicit relationship.",
-                    evidence,
-                ))
-            elif user_entity.get("type") != rule.subject_type:
-                before = user_entity.get("type")
-                user_entity["type"] = rule.subject_type
-                repairs.append(self._repair(
-                    "correct_relationship_subject_entity_type",
-                    "entities",
-                    before,
-                    rule.subject_type,
-                    "The explicit first-person statement identifies the subject as the user.",
-                    evidence,
-                ))
-
-    def _deduplicate_entities(
-        self,
-        entities: list[Any],
-        repairs: list[dict[str, Any]],
-    ) -> None:
-        seen: set[tuple[str, str]] = set()
-        unique: list[Any] = []
-
+    def _deduplicate_entities(self, entities, repairs):
+        seen = set()
+        unique = []
         for entity in entities:
             if not isinstance(entity, dict):
                 unique.append(entity)
                 continue
-
-            name = entity.get("name")
-            entity_type = entity.get("type")
-
+            name, entity_type = entity.get("name"), entity.get("type")
             if not isinstance(name, str) or not isinstance(entity_type, str):
                 unique.append(entity)
                 continue
-
-            key = (self._normalize(name), self._normalize(entity_type))
+            key = (self._norm(name), self._norm(entity_type))
             if key in seen:
                 repairs.append(self._repair(
-                    "remove_duplicate_entity",
-                    "entities",
-                    entity,
-                    None,
-                    "Removed an exact normalized duplicate entity.",
-                    "",
+                    "remove_duplicate_entity", "entities", entity, None,
+                    "Removed an exact normalized duplicate entity.", "",
                 ))
                 continue
-
             seen.add(key)
             unique.append(entity)
-
         entities[:] = unique
 
-    def _deduplicate_relationships(
-        self,
-        relationships: list[Any],
-        repairs: list[dict[str, Any]],
-    ) -> None:
-        seen: set[tuple[str, str, str]] = set()
-        unique: list[Any] = []
-
-        for relationship in relationships:
-            if not isinstance(relationship, dict):
-                unique.append(relationship)
+    def _deduplicate_relationships(self, relationships, repairs):
+        seen = set()
+        unique = []
+        for relation in relationships:
+            if not isinstance(relation, dict):
+                unique.append(relation)
                 continue
-
-            subject = relationship.get("subject")
-            predicate = relationship.get("predicate")
-            obj = relationship.get("object")
-
-            if not all(isinstance(value, str) for value in (
-                subject, predicate, obj
-            )):
-                unique.append(relationship)
-                continue
-
-            key = (
-                self._normalize(subject),
-                normalize_relationship_predicate(predicate),
-                self._normalize(obj),
+            subject, predicate, obj = (
+                relation.get("subject"), relation.get("predicate"), relation.get("object")
             )
-
+            if not all(isinstance(value, str) for value in (subject, predicate, obj)):
+                unique.append(relation)
+                continue
+            key = (
+                self._norm(subject),
+                normalize_relationship_predicate(predicate),
+                self._norm(obj),
+            )
             if key in seen:
                 repairs.append(self._repair(
-                    "remove_duplicate_relationship",
-                    "relationships",
-                    relationship,
-                    None,
-                    "Removed an exact normalized duplicate relationship.",
-                    "",
+                    "remove_duplicate_relationship", "relationships", relation, None,
+                    "Removed an exact normalized duplicate relationship.", "",
                 ))
                 continue
-
             seen.add(key)
-            unique.append(relationship)
-
+            unique.append(relation)
         relationships[:] = unique
 
-    def _check_relationship_subjects(
-        self,
-        entities: list[Any],
-        relationships: list[Any],
-        issues: list[dict[str, Any]],
-    ) -> None:
-        entity_names = {
-            self._normalize(str(entity.get("name", "")))
-            for entity in entities
-            if isinstance(entity, dict)
-            and isinstance(entity.get("name"), str)
-        }
-
-        for index, relationship in enumerate(relationships):
-            if not isinstance(relationship, dict):
-                continue
-
-            subject = relationship.get("subject")
-            if not isinstance(subject, str) or not subject.strip():
-                continue
-
-            if self._normalize(subject) not in entity_names:
-                issues.append(self._issue(
-                    "relationship_subject_missing_entity",
-                    "Relationship subject is not represented in entities.",
-                    f"relationships[{index}].subject",
-                    "warning",
-                ))
+    @staticmethod
+    def _contains_negation(text):
+        return bool(re.search(
+            r"\b(?:not|no|never|without|cannot|can't|don't|doesn't|isn't|wasn't|won't|didn't|did not|do not|does not)\b",
+            text, re.IGNORECASE,
+        ))
 
     @staticmethod
-    def _normalize(value: str) -> str:
-        return " ".join(value.casefold().split())
+    def _mentioned(name, text):
+        value = str(name or "").strip()
+        if not value or not text:
+            return False
+        if value.casefold() in {"user", "the user", "i", "me", "my"}:
+            return True
+        return re.search(
+            r"(?<![A-Za-z0-9_])" + re.escape(value) + r"(?![A-Za-z0-9_])",
+            text,
+            re.IGNORECASE,
+        ) is not None
 
     @staticmethod
-    def _issue(
-        code: str,
-        message: str,
-        path: str,
-        severity: str,
-    ) -> dict[str, Any]:
-        return {
-            "code": code,
-            "message": message,
-            "path": path,
-            "severity": severity,
-        }
+    def _norm(value):
+        return " ".join(str(value or "").casefold().split())
 
     @staticmethod
-    def _repair(
-        rule: str,
-        path: str,
-        before: Any,
-        after: Any,
-        reason: str,
-        evidence: str,
-    ) -> dict[str, Any]:
+    def _issue(code, message, path, severity):
+        return {"code": code, "message": message, "path": path, "severity": severity}
+
+    @staticmethod
+    def _repair(rule, path, before, after, reason, evidence):
         return {
             "rule": rule,
             "path": path,
