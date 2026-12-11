@@ -72,6 +72,8 @@ except Exception:  # pragma: no cover
 
 
 GRAPH_SCHEMA = [
+    "CREATE CONSTRAINT user_identity IF NOT EXISTS "
+    "FOR (u:User) REQUIRE u.user_id IS UNIQUE",
     "CREATE CONSTRAINT memory_identity IF NOT EXISTS "
     "FOR (m:Memory) REQUIRE (m.user_id, m.memory_id) IS UNIQUE",
     "CREATE CONSTRAINT entity_identity IF NOT EXISTS "
@@ -128,6 +130,13 @@ OPTIONAL MATCH (m)-[old:MENTIONS]->(:Entity)
 DELETE old
 WITH DISTINCT m
 RETURN m.revision AS revision
+"""
+
+Q_LINK_MEMORY_OWNER = """
+MERGE (u:User {user_id: $user_id})
+WITH u
+MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})
+MERGE (u)-[:OWNS]->(m)
 """
 
 Q_LINK_ENTITIES = """
@@ -758,6 +767,11 @@ class OutboxWorker:
         upserted = tx.run(Q_UPSERT_MEMORY, **params).single()
         if upserted is None:
             return
+
+        # Every memory must be explicitly owned by its user in the graph.
+        # This edge intentionally has no memory_id property, so the
+        # per-memory relationship refresh below does not remove ownership.
+        tx.run(Q_LINK_MEMORY_OWNER, **scope).consume()
 
         tx.run(Q_REMOVE_RELATIONSHIPS, **scope).consume()
         tx.run(
