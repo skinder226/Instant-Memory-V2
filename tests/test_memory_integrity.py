@@ -485,3 +485,75 @@ def test_semantic_verifier_rejects_entity_cooccurrence_without_a_relationship():
         issue["code"] == "relationship_not_supported_by_evidence"
         for issue in result.issues
     )
+
+
+
+def test_semantic_verifier_retries_transient_provider_failure(monkeypatch):
+    from instant_memory import llm
+
+    calls = {"count": 0}
+
+    def fake_invoke(_messages):
+        calls["count"] += 1
+        if calls["count"] < 3:
+            raise TimeoutError("temporary provider timeout")
+        return type(
+            "Response",
+            (),
+            {
+                "content": (
+                    '{"results":[{"index":0,"verdict":"supported",'
+                    '"evidence_quote":"My age is 19.",'
+                    '"reason":"The source states the age."}]}'
+                )
+            },
+        )()
+
+    monkeypatch.setattr(llm.Extractor, "invoke", fake_invoke)
+    monkeypatch.setattr(llm.time, "sleep", lambda _seconds: None)
+
+    result = llm.verify_relationship_evidence(
+        "My age is 19.",
+        "user",
+        "personal",
+        [{"subject": "User", "predicate": "HAS_AGE", "object": "19"}],
+    )
+
+    assert calls["count"] == 3
+    assert result[0]["verdict"] == "supported"
+    assert result[0]["evidence_quote"] == "My age is 19."
+
+
+def test_semantic_verifier_retries_malformed_json_response(monkeypatch):
+    from instant_memory import llm
+
+    calls = {"count": 0}
+
+    def fake_invoke(_messages):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return type("Response", (), {"content": "not valid json"})()
+        return type(
+            "Response",
+            (),
+            {
+                "content": (
+                    ' ```json\\n{"results":[{"index":0,'
+                    '"verdict":"supported","evidence_quote":"I use Docker.",'
+                    '"reason":"The source states the use."}]}\\n```'
+                )
+            },
+        )()
+
+    monkeypatch.setattr(llm.Extractor, "invoke", fake_invoke)
+    monkeypatch.setattr(llm.time, "sleep", lambda _seconds: None)
+
+    result = llm.verify_relationship_evidence(
+        "I use Docker.",
+        "user",
+        "personal",
+        [{"subject": "User", "predicate": "USES", "object": "Docker"}],
+    )
+
+    assert calls["count"] == 2
+    assert result[0]["verdict"] == "supported"
