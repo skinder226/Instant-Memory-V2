@@ -553,37 +553,6 @@ class MemoryIntegrityEngine:
                     return True
         return False
 
-    @classmethod
-    def _cue_applies_to_object(
-        cls,
-        evidence: str,
-        object_name: str,
-        patterns: tuple[str, ...],
-        *,
-        expected_negative: bool | None = None,
-    ) -> bool:
-        """Check predicate wording and object in the same local clause."""
-        separators = r"[.!?;]|\b(?:but|however|although|whereas|while)\b"
-        for pattern in patterns:
-            for match in re.finditer(pattern, evidence, re.IGNORECASE):
-                left = re.split(
-                    separators, evidence[:match.start()], flags=re.IGNORECASE
-                )[-1]
-                right = re.split(
-                    separators, evidence[match.end():], maxsplit=1,
-                    flags=re.IGNORECASE,
-                )[0]
-                if not (
-                    cls._mentioned(object_name, left)
-                    or cls._mentioned(object_name, right)
-                ):
-                    continue
-                local_context = left[-80:] + " " + match.group(0)
-                negated = cls._contains_negation(local_context)
-                if expected_negative is None or negated == expected_negative:
-                    return True
-        return False
-
     def _check_relationship_evidence(
         self,
         relationships: list[Any],
