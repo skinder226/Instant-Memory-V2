@@ -97,6 +97,27 @@ class MemoryIntegrityEngine:
             "User", "Person", "USES",
         ),
         EvidenceRule(
+            "explicit_user_nonuse", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:do not|don't|does not|doesn't|never)\s+use\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "DOES_NOT_USE",
+        ),
+        EvidenceRule(
+            "explicit_user_nonemployment", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:do not|don't|does not|doesn't|never)\s+work\s+at\s+(?P<value>[A-Z][\w&.' -]{1,60}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "DOES_NOT_WORK_AT",
+        ),
+        EvidenceRule(
+            "explicit_user_nonresidence", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:do not|don't|does not|doesn't|never)\s+live\s+in\s+(?P<value>[A-Z][\w .' -]{1,60}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "DOES_NOT_LIVE_IN",
+        ),
+        EvidenceRule(
             "explicit_user_preference", ("personal",),
             (
                 r"\b(?:i|the user)\s+(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
@@ -120,6 +141,7 @@ class MemoryIntegrityEngine:
         "USES": (r"\buse(?:s|d|ing)?\b",),
         "LIKES": (r"\b(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\b",),
         "IS_A": (r"\bis\s+(?:a|an)\b", r"\bare\s+(?:a|an)\b"),
+        "IS_NOT_A": (r"\b(?:is not|isn't)\s+(?:a|an)\b",),
         "LOCATED_IN": (r"\b(?:located|based)\s+in\b", r"\bin\b", r"\bat\b"),
         "ATTENDED": (r"\b(?:attend|attended|joined|participated\s+in|went\s+to)\b",),
         "DID_NOT_ATTEND": (r"\b(?:did not|didn't|never)\s+(?:attend|join|participate|go)\b",),
@@ -135,6 +157,7 @@ class MemoryIntegrityEngine:
 
     _NEGATIVE_PREDICATES = {
         "USES": ("DOES_NOT_USE", r"\b(?:do not|don't|does not|doesn't|never)\s+use\b"),
+        "IS_A": ("IS_NOT_A", r"\b(?:is not|isn't)\s+(?:a|an)\b"),
         "LIKES": ("DOES_NOT_LIKE", r"\b(?:do not|don't|does not|doesn't|never)\s+(?:like|prefer|enjoy)\b"),
         "WORKS_AT": ("DOES_NOT_WORK_AT", r"\b(?:do not|don't|does not|doesn't|never)\s+work\s+at\b"),
         "LIVES_IN": ("DOES_NOT_LIVE_IN", r"\b(?:do not|don't|does not|doesn't|never)\s+live\s+in\b"),
