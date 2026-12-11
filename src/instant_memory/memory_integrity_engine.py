@@ -347,6 +347,8 @@ class MemoryIntegrityEngine:
                     "the", "a", "an", "that", "this", "at", "in", "during",
                     "after", "before", "user", "attended", "attend", "joined",
                     "join", "went", "participated", "participate", "held", "had",
+                    "did", "do", "does", "not", "never", "was", "cancelled",
+                    "canceled", "didn", "doesn",
                 }
                 while words and words[0].casefold() in leading_noise:
                     words.pop(0)
