@@ -547,8 +547,12 @@ class MemoryIntegrityEngine:
                     or cls._mentioned(object_name, right)
                 ):
                     continue
-                local_context = left[-80:] + " " + match.group(0)
-                negated = cls._contains_negation(local_context)
+                left_tail = left[-35:].rstrip()
+                negated = bool(re.search(
+                    r"\b(?:do not|don't|does not|doesn't|did not|didn't|never|not|isn't|wasn't|won't|can't)\s+(?:[a-z][a-z'-]*\s+){0,2}$",
+                    left_tail,
+                    re.IGNORECASE,
+                )) or cls._contains_negation(match.group(0))
                 if expected_negative is None or negated == expected_negative:
                     return True
         return False
