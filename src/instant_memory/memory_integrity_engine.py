@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .deduplication_engine import normalize_relationship_predicate
 
@@ -50,7 +50,15 @@ class IntegrityResult:
 class MemoryIntegrityEngine:
     """Validate entity/relationship integrity and typed-memory invariants."""
 
-    VERSION = "2.0"
+    VERSION = "3.0"
+
+    def __init__(
+        self,
+        relationship_verifier: Callable[
+            [str, str, str, list[dict[str, Any]]], list[dict[str, Any]]
+        ] | None = None,
+    ) -> None:
+        self._relationship_verifier = relationship_verifier
 
     # These patterns cover deterministic, high-precision statements. They are
     # not intended to replace the extractor or infer arbitrary relationships.
@@ -217,7 +225,8 @@ class MemoryIntegrityEngine:
             entities, relationships, support_text, speaker, repairs, issues
         )
         self._check_relationship_evidence(
-            relationships, support_text, speaker, metadata, repairs, issues
+            relationships, support_text, speaker, metadata, repairs, issues,
+            memory_type=str(document.get("memory_type", "")),
         )
         self._check_orphan_entities(
             document, entities, relationships, support_text, repairs, issues
@@ -573,91 +582,132 @@ class MemoryIntegrityEngine:
                     return True
         return False
 
-    def _check_relationship_evidence(
-        self,
-        relationships: list[Any],
-        evidence: str,
-        speaker: str,
-        metadata: dict[str, Any],
-        repairs: list[dict[str, Any]],
-        issues: list[dict[str, Any]],
+        memory_type: str = "",
     ) -> None:
         original_polarity = metadata.get("polarity")
-        for index, relation in enumerate(relationships):
-            if not isinstance(relation, dict):
-                continue
-            subject = str(relation.get("subject", ""))
-            obj = str(relation.get("object", ""))
-            predicate = normalize_relationship_predicate(
-                str(relation.get("predicate", ""))
-            )
-            if not evidence:
-                issues.append(self._issue(
-                    "relationship_without_source_evidence",
-                    "Relationship cannot be checked because source evidence is missing.",
-                    f"relationships[{index}]",
-                    "warning",
-                ))
-                continue
+        if self._relationship_verifier is not None and evidence and relationships:
+            try:
+                verifier_input = [item for item in relationships if isinstance(item, dict)]
+                verdicts = self._relationship_verifier(
+                    evidence, speaker, memory_type, verifier_input
+                )
+            except Exception as exc:
+                verdicts = []
+                verification_error = f"{type(exc).__name__}: {exc}"
+            else:
+                verification_error = None
 
-            negative_rewrite = self._NEGATIVE_PREDICATES.get(predicate)
-            if negative_rewrite and self._cue_applies_to_object(
-                evidence, obj, (negative_rewrite[1],), expected_negative=True
-            ):
-                before = relation.get("predicate")
-                relation["predicate"] = negative_rewrite[0]
-                repairs.append(self._repair(
-                    "preserve_explicit_negation",
-                    f"relationships[{index}].predicate",
-                    before,
-                    negative_rewrite[0],
-                    "The source explicitly negates this relationship for this object; the graph predicate preserves that polarity.",
+            relation_indexes = [
+                index for index, item in enumerate(relationships)
+                if isinstance(item, dict)
+            ]
+            if verification_error is not None or len(verdicts) != len(relation_indexes):
+                for index in relation_indexes:
+                    issues.append(self._issue(
+                        "relationship_verification_unavailable",
+                        "Semantic evidence verification did not return a complete result; "
+                        "the claim was not accepted. "
+                        + (verification_error or "Incomplete verifier response."),
+                        f"relationships[{index}]",
+                        "blocking",
+                    ))
+            else:
+                for index, verdict in zip(relation_indexes, verdicts):
+                    status = verdict.get("verdict") if isinstance(verdict, dict) else None
+                    quote = verdict.get("evidence_quote", "") if isinstance(verdict, dict) else ""
+                    reason = verdict.get("reason", "") if isinstance(verdict, dict) else ""
+                    quote_is_grounded = (
+                        isinstance(quote, str) and bool(quote.strip())
+                        and quote.casefold() in evidence.casefold()
+                    )
+                    if status != "supported" or not quote_is_grounded:
+                        detail = (
+                            f"Semantic verifier classified this claim as {status!r}. {reason}".strip()
+                            if status in {"contradicted", "insufficient"}
+                            else "Semantic verifier did not provide a valid verbatim source quotation."
+                        )
+                        issues.append(self._issue(
+                            "relationship_not_supported_by_evidence",
+                            detail,
+                            f"relationships[{index}]",
+                            "blocking",
+                        ))
+        else:
+            for index, relation in enumerate(relationships):
+                if not isinstance(relation, dict):
+                    continue
+                subject = str(relation.get("subject", ""))
+                obj = str(relation.get("object", ""))
+                predicate = normalize_relationship_predicate(
+                    str(relation.get("predicate", ""))
+                )
+                if not evidence:
+                    issues.append(self._issue(
+                        "relationship_without_source_evidence",
+                        "Relationship cannot be checked because source evidence is missing.",
+                        f"relationships[{index}]",
+                        "warning",
+                    ))
+                    continue
+
+                negative_rewrite = self._NEGATIVE_PREDICATES.get(predicate)
+                if negative_rewrite and self._cue_applies_to_object(
+                    evidence, obj, (negative_rewrite[1],), expected_negative=True
+                ):
+                    before = relation.get("predicate")
+                    relation["predicate"] = negative_rewrite[0]
+                    repairs.append(self._repair(
+                        "preserve_explicit_negation",
+                        f"relationships[{index}].predicate",
+                        before,
+                        negative_rewrite[0],
+                        "The source explicitly negates this relationship for this object; the graph predicate preserves that polarity.",
+                        evidence,
+                    ))
+                    predicate = negative_rewrite[0]
+
+                expected_negative = predicate.startswith(
+                    ("DOES_NOT_", "DID_NOT_", "IS_NOT_")
+                )
+                subject_supported = (
+                    self._mentioned(subject, evidence)
+                    or (
+                        speaker == "user"
+                        and self._norm(subject) in {"user", "the user", "i", "me"}
+                    )
+                    or (
+                        speaker == "assistant"
+                        and self._norm(subject) in {"assistant", "i", "me", "myself"}
+                    )
+                )
+                object_supported = self._mentioned(obj, evidence)
+                cues = self._PREDICATE_CUES.get(predicate)
+                if cues is None:
+                    predicate_terms = [
+                        term for term in predicate.casefold().split("_")
+                        if term not in {
+                            "has", "does", "did", "not", "is", "in", "at",
+                            "to", "with", "of",
+                        }
+                    ]
+                    cues = tuple(
+                        r"\b" + re.escape(term.rstrip("s"))
+                        + r"(?:s|ed|ing)?\b"
+                        for term in predicate_terms
+                    )
+                cue_supported = bool(cues) and self._cue_applies_to_object(
                     evidence,
-                ))
-                predicate = negative_rewrite[0]
-
-            expected_negative = predicate.startswith(
-                ("DOES_NOT_", "DID_NOT_", "IS_NOT_")
-            )
-            subject_supported = (
-                self._mentioned(subject, evidence)
-                or (
-                    speaker == "user"
-                    and self._norm(subject) in {"user", "the user", "i", "me"}
+                    obj,
+                    cues,
+                    expected_negative=expected_negative,
                 )
-                or (
-                    speaker == "assistant"
-                    and self._norm(subject) in {"assistant", "i", "me", "myself"}
-                )
-            )
-            object_supported = self._mentioned(obj, evidence)
-            cues = self._PREDICATE_CUES.get(predicate)
-            if cues is None:
-                predicate_terms = [
-                    term for term in predicate.casefold().split("_")
-                    if term not in {
-                        "has", "does", "did", "not", "is", "in", "at",
-                        "to", "with", "of",
-                    }
-                ]
-                cues = tuple(
-                    r"\b" + re.escape(term.rstrip("s"))
-                    + r"(?:s|ed|ing)?\b"
-                    for term in predicate_terms
-                )
-            cue_supported = bool(cues) and self._cue_applies_to_object(
-                evidence,
-                obj,
-                cues,
-                expected_negative=expected_negative,
-            )
-            if not (subject_supported and object_supported and cue_supported):
-                issues.append(self._issue(
-                    "relationship_not_supported_by_evidence",
-                    "The source does not clearly support this subject-predicate-object relationship in the same statement.",
-                    f"relationships[{index}]",
-                    "blocking",
-                ))
+                if not (subject_supported and object_supported and cue_supported):
+                    issues.append(self._issue(
+                        "relationship_not_supported_by_evidence",
+                        "The source does not clearly support this subject-predicate-object relationship in the same statement.",
+                        f"relationships[{index}]",
+                        "blocking",
+                    ))
 
         polarities = [
             str(relation.get("predicate", "")).upper().startswith(
