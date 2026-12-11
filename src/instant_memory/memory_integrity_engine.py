@@ -278,8 +278,6 @@ class MemoryIntegrityEngine:
                 value = str(number)
 
             predicate = normalize_relationship_predicate(rule.predicate)
-            if predicate.startswith(("DOES_NOT_", "DID_NOT_")):
-                document.setdefault("metadata", {})["polarity"] = "negative"
             expected = {"subject": rule.subject, "predicate": predicate, "object": value}
             self._ensure_entity(entities, rule.subject, rule.subject_type, repairs, evidence)
             self._ensure_entity(
@@ -555,6 +553,37 @@ class MemoryIntegrityEngine:
                     return True
         return False
 
+    @classmethod
+    def _cue_applies_to_object(
+        cls,
+        evidence: str,
+        object_name: str,
+        patterns: tuple[str, ...],
+        *,
+        expected_negative: bool | None = None,
+    ) -> bool:
+        """Check predicate wording and object in the same local clause."""
+        separators = r"[.!?;]|\\b(?:but|however|although|whereas|while)\\b"
+        for pattern in patterns:
+            for match in re.finditer(pattern, evidence, re.IGNORECASE):
+                left = re.split(
+                    separators, evidence[:match.start()], flags=re.IGNORECASE
+                )[-1]
+                right = re.split(
+                    separators, evidence[match.end():], maxsplit=1,
+                    flags=re.IGNORECASE,
+                )[0]
+                if not (
+                    cls._mentioned(object_name, left)
+                    or cls._mentioned(object_name, right)
+                ):
+                    continue
+                local_context = left[-80:] + " " + match.group(0)
+                negated = cls._contains_negation(local_context)
+                if expected_negative is None or negated == expected_negative:
+                    return True
+        return False
+
     def _check_relationship_evidence(
         self,
         relationships: list[Any],
@@ -564,6 +593,7 @@ class MemoryIntegrityEngine:
         repairs: list[dict[str, Any]],
         issues: list[dict[str, Any]],
     ) -> None:
+        original_polarity = metadata.get("polarity")
         for index, relation in enumerate(relationships):
             if not isinstance(relation, dict):
                 continue
@@ -587,7 +617,6 @@ class MemoryIntegrityEngine:
             ):
                 before = relation.get("predicate")
                 relation["predicate"] = negative_rewrite[0]
-                metadata["polarity"] = "negative"
                 repairs.append(self._repair(
                     "preserve_explicit_negation",
                     f"relationships[{index}].predicate",
@@ -601,31 +630,6 @@ class MemoryIntegrityEngine:
             expected_negative = predicate.startswith(
                 ("DOES_NOT_", "DID_NOT_", "IS_NOT_")
             )
-            negative_patterns = tuple(
-                pattern for _positive, (_negative, pattern)
-                in self._NEGATIVE_PREDICATES.items()
-            )
-            negative_for_object = self._cue_applies_to_object(
-                evidence, obj, negative_patterns, expected_negative=True
-            )
-            polarity = metadata.get("polarity")
-            if expected_negative and negative_for_object:
-                metadata["polarity"] = "negative"
-            elif polarity == "negative" and not negative_for_object:
-                issues.append(self._issue(
-                    "unsupported_negative_polarity",
-                    "metadata.polarity is negative but this relationship's object is not negated in the source.",
-                    "metadata.polarity",
-                    "blocking",
-                ))
-            elif polarity == "positive" and negative_for_object:
-                issues.append(self._issue(
-                    "polarity_evidence_mismatch",
-                    "metadata.polarity is positive while this relationship's object is explicitly negated.",
-                    "metadata.polarity",
-                    "blocking",
-                ))
-
             subject_supported = (
                 self._mentioned(subject, evidence)
                 or (
@@ -648,8 +652,8 @@ class MemoryIntegrityEngine:
                     }
                 ]
                 cues = tuple(
-                    r"\b" + re.escape(term.rstrip("s"))
-                    + r"(?:s|ed|ing)?\b"
+                    r"\\b" + re.escape(term.rstrip("s"))
+                    + r"(?:s|ed|ing)?\\b"
                     for term in predicate_terms
                 )
             cue_supported = bool(cues) and self._cue_applies_to_object(
@@ -664,6 +668,48 @@ class MemoryIntegrityEngine:
                     "The source does not clearly support this subject-predicate-object relationship in the same statement.",
                     f"relationships[{index}]",
                     "blocking",
+                ))
+
+        polarities = [
+            str(relation.get("predicate", "")).upper().startswith(
+                ("DOES_NOT_", "DID_NOT_", "IS_NOT_")
+            )
+            for relation in relationships if isinstance(relation, dict)
+        ]
+        if polarities:
+            has_positive = any(not value for value in polarities)
+            has_negative = any(polarities)
+            if has_positive and has_negative:
+                if "polarity" in metadata:
+                    before = metadata.pop("polarity")
+                    repairs.append(self._repair(
+                        "remove_global_mixed_polarity",
+                        "metadata.polarity",
+                        before,
+                        None,
+                        "The memory contains both positive and negative relations; polarity is retained on each predicate instead of one global field.",
+                        evidence,
+                    ))
+            elif has_negative:
+                if original_polarity != "negative":
+                    metadata["polarity"] = "negative"
+                    repairs.append(self._repair(
+                        "align_global_negative_polarity",
+                        "metadata.polarity",
+                        original_polarity,
+                        "negative",
+                        "All relationships in this memory are explicitly negative in the source.",
+                        evidence,
+                    ))
+            elif original_polarity == "negative":
+                metadata["polarity"] = "positive"
+                repairs.append(self._repair(
+                    "align_global_positive_polarity",
+                    "metadata.polarity",
+                    "negative",
+                    "positive",
+                    "All relationships in this memory are supported as positive.",
+                    evidence,
                 ))
 
     def _check_orphan_entities(self, document, entities, relationships, evidence, repairs, issues):
