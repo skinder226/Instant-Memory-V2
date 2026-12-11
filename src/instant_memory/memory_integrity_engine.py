@@ -524,6 +524,37 @@ class MemoryIntegrityEngine:
                         "blocking",
                     ))
 
+    @classmethod
+    def _cue_applies_to_object(
+        cls,
+        evidence: str,
+        object_name: str,
+        patterns: tuple[str, ...],
+        *,
+        expected_negative: bool | None = None,
+    ) -> bool:
+        """Check predicate wording and object in the same local clause."""
+        separators = r"[.!?;]|\\b(?:but|however|although|whereas|while)\\b"
+        for pattern in patterns:
+            for match in re.finditer(pattern, evidence, re.IGNORECASE):
+                left = re.split(
+                    separators, evidence[:match.start()], flags=re.IGNORECASE
+                )[-1]
+                right = re.split(
+                    separators, evidence[match.end():], maxsplit=1,
+                    flags=re.IGNORECASE,
+                )[0]
+                if not (
+                    cls._mentioned(object_name, left)
+                    or cls._mentioned(object_name, right)
+                ):
+                    continue
+                local_context = left[-80:] + " " + match.group(0)
+                negated = cls._contains_negation(local_context)
+                if expected_negative is None or negated == expected_negative:
+                    return True
+        return False
+
     def _check_relationship_evidence(
         self,
         relationships: list[Any],
@@ -533,13 +564,14 @@ class MemoryIntegrityEngine:
         repairs: list[dict[str, Any]],
         issues: list[dict[str, Any]],
     ) -> None:
-        polarity = metadata.get("polarity")
         for index, relation in enumerate(relationships):
             if not isinstance(relation, dict):
                 continue
             subject = str(relation.get("subject", ""))
             obj = str(relation.get("object", ""))
-            predicate = normalize_relationship_predicate(str(relation.get("predicate", "")))
+            predicate = normalize_relationship_predicate(
+                str(relation.get("predicate", ""))
+            )
             if not evidence:
                 issues.append(self._issue(
                     "relationship_without_source_evidence",
@@ -550,7 +582,9 @@ class MemoryIntegrityEngine:
                 continue
 
             negative_rewrite = self._NEGATIVE_PREDICATES.get(predicate)
-            if negative_rewrite and re.search(negative_rewrite[1], evidence, re.IGNORECASE):
+            if negative_rewrite and self._cue_applies_to_object(
+                evidence, obj, (negative_rewrite[1],), expected_negative=True
+            ):
                 before = relation.get("predicate")
                 relation["predicate"] = negative_rewrite[0]
                 metadata["polarity"] = "negative"
@@ -559,44 +593,39 @@ class MemoryIntegrityEngine:
                     f"relationships[{index}].predicate",
                     before,
                     negative_rewrite[0],
-                    "The source explicitly negates this relationship; the graph predicate must preserve that polarity.",
+                    "The source explicitly negates this relationship for this object; the graph predicate preserves that polarity.",
                     evidence,
                 ))
                 predicate = negative_rewrite[0]
-                polarity = "negative"
 
-            if polarity == "negative" and not self._contains_negation(evidence):
+            expected_negative = predicate.startswith(
+                ("DOES_NOT_", "DID_NOT_", "IS_NOT_")
+            )
+            negative_patterns = tuple(
+                pattern for _positive, (_negative, pattern)
+                in self._NEGATIVE_PREDICATES.items()
+            )
+            negative_for_object = self._cue_applies_to_object(
+                evidence, obj, negative_patterns, expected_negative=True
+            )
+            polarity = metadata.get("polarity")
+            if expected_negative and negative_for_object:
+                metadata["polarity"] = "negative"
+            elif polarity == "negative" and not negative_for_object:
                 issues.append(self._issue(
                     "unsupported_negative_polarity",
-                    "metadata.polarity is negative but the source evidence contains no clear negation.",
+                    "metadata.polarity is negative but this relationship's object is not negated in the source.",
                     "metadata.polarity",
                     "blocking",
                 ))
-            elif polarity == "positive" and self._contains_negation(evidence):
+            elif polarity == "positive" and negative_for_object:
                 issues.append(self._issue(
                     "polarity_evidence_mismatch",
-                    "metadata.polarity is positive while the source contains negation; verify the extracted claim.",
+                    "metadata.polarity is positive while this relationship's object is explicitly negated.",
                     "metadata.polarity",
                     "blocking",
                 ))
 
-            cues = self._PREDICATE_CUES.get(predicate)
-            if cues is None:
-                predicate_terms = [
-                    term for term in predicate.casefold().split("_")
-                    if term not in {"has", "does", "did", "not", "in", "at", "to", "with", "of"}
-                ]
-                if predicate_terms:
-                    cue_supported = any(
-                        re.search(
-                            r"\\b" + re.escape(term.rstrip("s")) + r"(?:s|ed|ing)?\\b",
-                            evidence,
-                            re.IGNORECASE,
-                        )
-                        for term in predicate_terms
-                    )
-                else:
-                    cue_supported = False
             subject_supported = (
                 self._mentioned(subject, evidence)
                 or (
@@ -609,22 +638,30 @@ class MemoryIntegrityEngine:
                 )
             )
             object_supported = self._mentioned(obj, evidence)
-            cue_supported = bool(cues and any(
-                re.search(pattern, evidence, re.IGNORECASE) for pattern in cues
-            ))
-            if cues and not (subject_supported and object_supported and cue_supported):
+            cues = self._PREDICATE_CUES.get(predicate)
+            if cues is None:
+                predicate_terms = [
+                    term for term in predicate.casefold().split("_")
+                    if term not in {
+                        "has", "does", "did", "not", "is", "in", "at",
+                        "to", "with", "of",
+                    }
+                ]
+                cues = tuple(
+                    r"\\b" + re.escape(term.rstrip("s"))
+                    + r"(?:s|ed|ing)?\\b"
+                    for term in predicate_terms
+                )
+            cue_supported = bool(cues) and self._cue_applies_to_object(
+                evidence,
+                obj,
+                cues,
+                expected_negative=expected_negative,
+            )
+            if not (subject_supported and object_supported and cue_supported):
                 issues.append(self._issue(
                     "relationship_not_supported_by_evidence",
-                    "The source does not clearly support this subject-predicate-object relationship.",
-                    f"relationships[{index}]",
-                    "blocking",
-                ))
-            elif not cues and not (
-                subject_supported and object_supported and cue_supported
-            ):
-                issues.append(self._issue(
-                    "relationship_not_supported_by_evidence",
-                    "The source does not clearly support this relationship predicate and its endpoints.",
+                    "The source does not clearly support this subject-predicate-object relationship in the same statement.",
                     f"relationships[{index}]",
                     "blocking",
                 ))
