@@ -60,6 +60,31 @@ def test_relationship_object_endpoint_is_added_only_when_source_supports_it():
     assert {"name": "Docker", "type": "Concept"} in result.memory["entities"]
 
 
+def test_present_progressive_employment_relationship_is_supported():
+    memory = {
+        "memory_type": "personal",
+        "content": "The user is working at Google.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Google", "type": "Organization"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Google",
+        }],
+        "metadata": {"fact_key": "user|works_at"},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence="I am working at google",
+    )
+
+    assert not result.has_blocking_issues, result.issues
+
+
 def test_relationship_without_evidence_is_blocking():
     memory = {
         "memory_type": "personal",
