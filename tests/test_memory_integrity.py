@@ -408,6 +408,11 @@ def test_semantic_verifier_accepts_spelling_errors_when_source_entails_claim():
             "relationships": [{
                 "subject": "Python", "predicate": "IS_A", "object": "programing lanuage",
             }],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [],
+                "related_memory_ids": [],
+            },
             "metadata": {},
         },
         speaker="user",
