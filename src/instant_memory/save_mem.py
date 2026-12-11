@@ -821,7 +821,18 @@ def _prompt_due_reviews(user_id: str) -> None:
 
 def run_terminal(user_id: str | None = None) -> None:
     """Interactive terminal loop for manually testing extraction and deduplication."""
-    user_id = (user_id or input("User ID [default: user_123]: ").strip()) or "user_123"
+    if user_id is None:
+        user_id = input(
+            "User ID (required; use a stable unique ID for this person): "
+        ).strip()
+    else:
+        user_id = user_id.strip()
+
+    if not user_id:
+        raise SystemExit(
+            "A non-empty user_id is required. Do not share one user_id "
+            "between different people."
+        )
 
     _start_background_sync()
     analyze_existing_memories(user_id)
