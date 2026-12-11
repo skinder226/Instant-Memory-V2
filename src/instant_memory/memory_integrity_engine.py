@@ -582,6 +582,15 @@ class MemoryIntegrityEngine:
                     return True
         return False
 
+    def _check_relationship_evidence(
+        self,
+        relationships: list[Any],
+        evidence: str,
+        speaker: str,
+        metadata: dict[str, Any],
+        repairs: list[dict[str, Any]],
+        issues: list[dict[str, Any]],
+        *,
         memory_type: str = "",
     ) -> None:
         original_polarity = metadata.get("polarity")
