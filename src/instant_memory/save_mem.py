@@ -454,13 +454,14 @@ def _save_extracted_memories(
 
             # Reject memories with blocking integrity problems.
             if integrity_result.has_blocking_issues:
-                issue_codes = [
-                    issue["code"]
+                issue_details = [
+                    f"{issue['code']}: {issue['message']}"
                     for issue in integrity_result.issues
+                    if issue.get("severity") == "blocking"
                 ]
                 raise ValueError(
                     "Memory integrity validation failed: "
-                    + ", ".join(issue_codes)
+                    + "; ".join(issue_details)
                 )
 
             # Continue with the inspected and repaired memory.
