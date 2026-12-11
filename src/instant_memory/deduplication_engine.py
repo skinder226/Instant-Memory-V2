@@ -588,7 +588,12 @@ def normalize_relationship_predicate(predicate: str) -> str:
 
 
 def _normalise_entity(value: str) -> str:
+    normalized = _normalise(value)
     tokens = _tokens(value)
+    # Numeric values are meaningful relationship objects (e.g. ages, counts,
+    # versions). The general text tokenizer intentionally drops short tokens,
+    # so preserve numeric tokens explicitly for entity/relationship matching.
+    tokens.update(re.findall(r"\b\d+(?:\.\d+)?\b", normalized))
     generic = {"the", "team", "of", "company", "organization", "organisation"}
     return " ".join(token for token in sorted(tokens) if token not in generic)
 
