@@ -76,7 +76,7 @@ class MemoryIntegrityEngine:
         EvidenceRule(
             "explicit_user_employment", ("personal",),
             (
-                r"\b(?:i|the user)\s+(?:currently\s+)?work(?:s)?\s+at\s+(?P<value>[A-Z][\w&.' -]{1,60}?)(?=[,.!?;]|$)",
+                r"\b(?:i|the user)\s+(?:(?:am|is)\s+)?(?:currently\s+)?work(?:s|ing)?\s+at\s+(?P<value>[A-Z][\w&.' -]{1,60}?)(?=[,.!?;]|$)",
                 r"\b(?:i|the user)\s+(?:am|is)\s+employed\s+by\s+(?P<value>[A-Z][\w&.' -]{1,60}?)(?=[,.!?;]|$)",
             ),
             "User", "Person", "WORKS_AT",
@@ -138,7 +138,7 @@ class MemoryIntegrityEngine:
     _PREDICATE_CUES = {
         "HAS_NAME": (r"\bname\s+is\b", r"\bcalled\b"),
         "HAS_AGE": (r"\bage\s+is\b", r"\byears?\s+old\b"),
-        "WORKS_AT": (r"\bwork(?:s|ed)?\s+at\b", r"\bemployed\s+by\b"),
+        "WORKS_AT": (r"\bwork(?:s|ed|ing)?\s+at\b", r"\bemployed\s+by\b"),
         "LIVES_IN": (r"\blive(?:s|d)?\s+in\b", r"\bbased\s+in\b"),
         "USES": (r"\buse(?:s|d|ing)?\b",),
         "LIKES": (r"\b(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\b",),
