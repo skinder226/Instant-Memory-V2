@@ -122,6 +122,7 @@ class MemoryIntegrityEngine:
         "IS_A": (r"\bis\s+(?:a|an)\b", r"\bare\s+(?:a|an)\b"),
         "LOCATED_IN": (r"\b(?:located|based)\s+in\b", r"\bin\b", r"\bat\b"),
         "ATTENDED": (r"\b(?:attend|attended|joined|participated\s+in|went\s+to)\b",),
+        "DID_NOT_ATTEND": (r"\b(?:did not|didn't|never)\s+(?:attend|join|participate|go)\b",),
         "PARTICIPATED_IN": (r"\b(?:participat(?:e|ed|ing)\s+in|presented|agreed|contributed|spoke)\b",),
         "FOLLOWS_PROCEDURE": (r"\b(?:follow|follows|followed|use|uses)\b",),
         "DOES_NOT_USE": (r"\b(?:do not|don't|does not|doesn't|never)\s+use\b",),
@@ -136,6 +137,8 @@ class MemoryIntegrityEngine:
         "LIKES": ("DOES_NOT_LIKE", r"\b(?:do not|don't|does not|doesn't|never)\s+(?:like|prefer|enjoy)\b"),
         "WORKS_AT": ("DOES_NOT_WORK_AT", r"\b(?:do not|don't|does not|doesn't|never)\s+work\s+at\b"),
         "LIVES_IN": ("DOES_NOT_LIVE_IN", r"\b(?:do not|don't|does not|doesn't|never)\s+live\s+in\b"),
+        "ATTENDED": ("DID_NOT_ATTEND", r"\b(?:did not|didn't|never)\s+(?:attend|join|participate|go)\b"),
+        "PARTICIPATED_IN": ("DID_NOT_PARTICIPATE_IN", r"\b(?:did not|didn't|never)\s+participate\s+in\b"),
         "ATTENDED": ("DID_NOT_ATTEND", r"\b(?:did not|didn't|never)\s+(?:attend|join|participate|go)\b"),
     }
 
