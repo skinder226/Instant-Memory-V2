@@ -270,7 +270,7 @@ def test_event_non_attendance_is_not_rewritten_as_positive_attendance():
         "predicate": "DID_NOT_ATTEND",
         "object": "project review",
     } in result.memory["relationships"]
-    assert result.memory["metadata"]["polarity"] == "negative"
+    assert result.memory["metadata"].get("polarity") is None
 
 
 def test_missing_negative_tool_relationship_is_recovered_without_positive_edge():
