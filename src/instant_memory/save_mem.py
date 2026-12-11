@@ -27,7 +27,7 @@ from rapidfuzz import fuzz
 from rich import print
 
 from .factories.memory_factory import MemoryFactory
-from .llm import Extractor
+from .llm import Extractor, verify_relationship_evidence
 from .memory_service import (
     analyze_existing_memories,
     defer_invalid_review_answer,
@@ -57,7 +57,7 @@ _background_stop = threading.Event()
 _background_thread: threading.Thread | None = None
 _background_lock = threading.Lock()
 logger = logging.getLogger(__name__)
-_integrity_engine = MemoryIntegrityEngine()
+_integrity_engine = MemoryIntegrityEngine(relationship_verifier=verify_relationship_evidence)
 
 def _is_windows_console() -> bool:
     return os.name == "nt"
