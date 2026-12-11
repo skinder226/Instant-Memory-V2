@@ -322,3 +322,29 @@ def test_negative_semantic_assertion_does_not_create_positive_is_a_edge():
         "object": "Database",
     }]
     assert result.memory["metadata"]["polarity"] == "negative"
+
+
+def test_negation_in_another_clause_does_not_flip_positive_relationship():
+    result = _engine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user uses Docker but does not use Kubernetes.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Docker", "type": "Technology"},
+                {"name": "Kubernetes", "type": "Technology"},
+            ],
+            "relationships": [{
+                "subject": "User",
+                "predicate": "USES",
+                "object": "Docker",
+            }],
+            "metadata": {"polarity": "positive"},
+        },
+        speaker="user",
+        evidence="I use Docker but do not use Kubernetes.",
+    )
+
+    assert not result.has_blocking_issues
+    assert result.memory["relationships"][0]["predicate"] == "USES"
+    assert result.memory["metadata"]["polarity"] == "positive"
