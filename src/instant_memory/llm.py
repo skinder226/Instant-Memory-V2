@@ -99,7 +99,10 @@ def verify_relationship_evidence(
         raise ValueError("Evidence verifier returned a non-text response.")
     cleaned = content.strip()
     cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", cleaned, flags=re.IGNORECASE)
-    decoded = json.loads(cleaned)
+    json_start = cleaned.find("{")
+    if json_start < 0:
+        raise ValueError("Evidence verifier response did not contain a JSON object.")
+    decoded, _ = json.JSONDecoder().raw_decode(cleaned[json_start:])
     results = decoded.get("results") if isinstance(decoded, dict) else decoded
     if not isinstance(results, list) or len(results) != len(relationships):
         raise ValueError("Evidence verifier returned an incomplete result set.")
