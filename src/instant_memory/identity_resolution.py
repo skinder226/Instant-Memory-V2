@@ -80,9 +80,9 @@ def assign_typed_identity(
 ) -> dict[str, Any]:
     """Assign stable event_id/procedure_id without changing memory_id.
 
-    Event identity is only generated when an event noun/anchor and at least
-    one independent discriminator (date, location, or participant) exist.
-    Ambiguous events remain unlinked rather than being accidentally merged.
+    Event identity is only generated when an event anchor has a date, or a
+    location plus multiple participants. A lone participant is not enough:
+    recurring meetings could otherwise collapse into one event.
     """
     if not isinstance(memory, dict):
         raise TypeError("memory must be a dictionary")
@@ -122,7 +122,7 @@ def assign_typed_identity(
             _normalize(timespan.get(key)) for key in ("start", "end")
         ).strip("|")
         location_key = _normalize(location)
-        if anchor and (date_key or location_key or participant_key):
+        if anchor and (date_key or (location_key and len(set(participants)) >= 2)):
             # Prefer a date as the stable discriminator. A follow-up extraction
             # may omit participants or location even though it refers to the
             # same event; including optional fields would generate a new ID.
