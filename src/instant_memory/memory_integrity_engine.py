@@ -58,8 +58,8 @@ class MemoryIntegrityEngine:
         EvidenceRule(
             "explicit_user_name", ("personal",),
             (
-                r"\\bmy\\s+name\\s+is\\s+(?P<value>[A-Z][A-Za-z .'-]{0,50}?)(?=[,.!?;]|$)",
-                r"\\bthe\\s+user['’]s\\s+name\\s+is\\s+(?P<value>[A-Z][A-Za-z .'-]{0,50}?)(?=[,.!?;]|$)",
+                r"\bmy\s+name\s+is\s+(?P<value>[A-Z][A-Za-z .'-]{0,50}?)(?=[,.!?;]|$)",
+                r"\bthe\s+user['’]s\s+name\s+is\s+(?P<value>[A-Z][A-Za-z .'-]{0,50}?)(?=[,.!?;]|$)",
             ),
             "User", "Person", "HAS_NAME",
         ),
@@ -134,7 +134,7 @@ class MemoryIntegrityEngine:
     )
 
     _PREDICATE_CUES = {
-        "HAS_NAME": (r"\\bname\\s+is\\b", r"\\bcalled\\b"),
+        "HAS_NAME": (r"\bname\s+is\b", r"\bcalled\b"),
         "HAS_AGE": (r"\bage\s+is\b", r"\byears?\s+old\b"),
         "WORKS_AT": (r"\bwork(?:s|ed)?\s+at\b", r"\bemployed\s+by\b"),
         "LIVES_IN": (r"\blive(?:s|d)?\s+in\b", r"\bbased\s+in\b"),
@@ -356,7 +356,7 @@ class MemoryIntegrityEngine:
         # Explicit negative semantic copulas must not be stored as positive IS_A edges.
         if memory_type == "semantic":
             negative_match = re.search(
-                r"\\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\\s+[A-Z][A-Za-z0-9_.+#-]*)*)\\s+(?:is not|isn't)\\s+(?:a|an)\\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
+                r"\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\s+[A-Z][A-Za-z0-9_.+#-]*)*)\s+(?:is not|isn't)\s+(?:a|an)\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
                 evidence,
                 re.IGNORECASE,
             )
@@ -534,7 +534,7 @@ class MemoryIntegrityEngine:
         expected_negative: bool | None = None,
     ) -> bool:
         """Check predicate wording and object in the same local clause."""
-        separators = r"[.!?;]|\\b(?:but|however|although|whereas|while)\\b"
+        separators = r"[.!?;]|\b(?:but|however|although|whereas|while)\b"
         for pattern in patterns:
             for match in re.finditer(pattern, evidence, re.IGNORECASE):
                 left = re.split(
@@ -648,8 +648,8 @@ class MemoryIntegrityEngine:
                     }
                 ]
                 cues = tuple(
-                    r"\\b" + re.escape(term.rstrip("s"))
-                    + r"(?:s|ed|ing)?\\b"
+                    r"\b" + re.escape(term.rstrip("s"))
+                    + r"(?:s|ed|ing)?\b"
                     for term in predicate_terms
                 )
             cue_supported = bool(cues) and self._cue_applies_to_object(
@@ -712,7 +712,7 @@ class MemoryIntegrityEngine:
         memory_type = document.get("memory_type")
         if memory_type == "personal":
             first_person = bool(re.search(
-                r"\\b(?:i|me|my|myself|the user|user)\\b",
+                r"\b(?:i|me|my|myself|the user|user)\b",
                 evidence,
                 re.IGNORECASE,
             ))
@@ -891,7 +891,7 @@ class MemoryIntegrityEngine:
                     "blocking",
                 ))
             elif evidence and not re.search(
-                r"\\b(build(?:ing)?|creat(?:e|ing)|implement(?:ing)?|fix(?:ing)?|test(?:ing)?|deploy(?:ing)?|finish(?:ing)?|complet(?:e|ing)|learn(?:ing)?|research(?:ing)?|migrat(?:e|ing)|design(?:ing)?|writ(?:e|ing)|prepar(?:e|ing)|review(?:ing)?|plan(?:ning)?|work(?:ing)? on|develop(?:ing)?|investigat(?:e|ing)|refactor(?:ing)?|integrat(?:e|ing)|stud(?:y|ying)|improv(?:e|ing)|maintain(?:ing)?|launch(?:ing)?)\\b",
+                r"\b(build(?:ing)?|creat(?:e|ing)|implement(?:ing)?|fix(?:ing)?|test(?:ing)?|deploy(?:ing)?|finish(?:ing)?|complet(?:e|ing)|learn(?:ing)?|research(?:ing)?|migrat(?:e|ing)|design(?:ing)?|writ(?:e|ing)|prepar(?:e|ing)|review(?:ing)?|plan(?:ning)?|work(?:ing)? on|develop(?:ing)?|investigat(?:e|ing)|refactor(?:ing)?|integrat(?:e|ing)|stud(?:y|ying)|improv(?:e|ing)|maintain(?:ing)?|launch(?:ing)?)\b",
                 evidence,
                 re.IGNORECASE,
             ):
@@ -1011,28 +1011,6 @@ class MemoryIntegrityEngine:
         if predicate in {"ATTENDED"}:
             return "Event"
         return "Concept"
-
-    def _check_orphan_entities(self, document, entities, relationships, evidence, issues):
-        used = set()
-        for relation in relationships:
-            if isinstance(relation, dict):
-                used.update(self._norm(relation.get(field)) for field in ("subject", "object"))
-        details = " ".join(
-            str(document.get(field) or "")
-            for field in ("episodic_details", "semantic_details", "procedural_details")
-        )
-        searchable = f"{evidence} {document.get('content', '')} {details}"
-        for index, entity in enumerate(entities):
-            if not isinstance(entity, dict) or not isinstance(entity.get("name"), str):
-                continue
-            name = entity["name"]
-            if self._norm(name) not in used and not self._mentioned(name, searchable):
-                issues.append(self._issue(
-                    "orphan_entity",
-                    f"Entity {name!r} is not referenced by a relationship or supported typed detail.",
-                    f"entities[{index}]",
-                    "warning",
-                ))
 
     def _deduplicate_entities(self, entities, repairs):
         seen = set()
