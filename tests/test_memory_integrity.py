@@ -236,3 +236,38 @@ def test_temporal_memory_without_time_anchor_is_warned_not_silently_clean():
 
     assert result.status == "valid_with_warnings"
     assert any(issue["code"] == "temporal_anchor_missing" for issue in result.issues)
+
+
+def test_event_non_attendance_is_not_rewritten_as_positive_attendance():
+    evidence = (
+        "The user did not attend a project review in Seattle on March 14, 2025."
+    )
+    result = _engine().process(
+        {
+            "memory_type": "episodic",
+            "content": evidence,
+            "timespan": {"start": "2025-03-14", "end": "2025-03-14"},
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Seattle", "type": "Location"},
+            ],
+            "relationships": [],
+            "episodic_details": {
+                "event_id": "event-nonattendance",
+                "participants": ["User"],
+                "location": "Seattle",
+                "actions": [{"order": 1, "action": "Did not attend"}],
+            },
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues
+    assert {
+        "subject": "User",
+        "predicate": "DID_NOT_ATTEND",
+        "object": "project review",
+    } in result.memory["relationships"]
+    assert result.memory["metadata"]["polarity"] == "negative"
