@@ -531,6 +531,22 @@ _MULTI_VALUE_PREDICATES = {
 }
 
 
+_INVERSE_PREDICATES = {
+    "USES": "DOES_NOT_USE",
+    "DOES_NOT_USE": "USES",
+    "LIKES": "DOES_NOT_LIKE",
+    "DOES_NOT_LIKE": "LIKES",
+    "WORKS_AT": "DOES_NOT_WORK_AT",
+    "DOES_NOT_WORK_AT": "WORKS_AT",
+    "LIVES_IN": "DOES_NOT_LIVE_IN",
+    "DOES_NOT_LIVE_IN": "LIVES_IN",
+    "ATTENDED": "DID_NOT_ATTEND",
+    "DID_NOT_ATTEND": "ATTENDED",
+    "PARTICIPATED_IN": "DID_NOT_PARTICIPATE_IN",
+    "DID_NOT_PARTICIPATE_IN": "PARTICIPATED_IN",
+}
+
+
 def normalize_relationship_predicate(predicate: str) -> str:
     """Map extraction wording to a stable, uppercase relationship name."""
     value = unicodedata.normalize("NFKC", predicate).casefold()
@@ -2295,7 +2311,26 @@ class DeduplicationEngine:
             ]
             incoming_object = _normalise_entity(relation.object)
 
-            
+            inverse_predicate = _INVERSE_PREDICATES.get(key[1])
+            if inverse_predicate:
+                inverse_match = any(
+                    value[0] == key[0]
+                    and value[1] == inverse_predicate
+                    and _relationship_objects_equivalent(
+                        inverse_predicate,
+                        value[2],
+                        incoming_object,
+                    )
+                    for value in old_values
+                )
+                if inverse_match:
+                    return ContradictionResult(
+                        True,
+                        True,
+                        "incoming relationship explicitly negates the existing relationship for the same subject and object",
+                        "negation",
+                    )
+
             same_object = any(
                 _relationship_objects_equivalent(
                     key[1],
