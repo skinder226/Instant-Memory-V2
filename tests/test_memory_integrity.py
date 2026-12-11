@@ -27,7 +27,7 @@ def test_wrong_age_relationship_is_reconciled_to_source_evidence():
         evidence="My age is 19.",
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert result.memory["relationships"] == [{
         "subject": "User",
         "predicate": "HAS_AGE",
@@ -56,7 +56,7 @@ def test_relationship_object_endpoint_is_added_only_when_source_supports_it():
         evidence="I use Docker.",
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert {"name": "Docker", "type": "Concept"} in result.memory["entities"]
 
 
@@ -111,7 +111,7 @@ def test_explicit_negation_is_preserved_in_graph_predicate():
         evidence="I do not use Docker.",
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert result.memory["relationships"][0]["predicate"] == "DOES_NOT_USE"
     assert result.memory["metadata"].get("polarity") in {None, "negative"}
 
@@ -138,7 +138,7 @@ def test_semantic_missing_is_a_relationship_is_repaired_from_evidence():
         evidence="Python is a programming language.",
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert result.memory["relationships"] == [{
         "subject": "Python",
         "predicate": "IS_A",
@@ -177,7 +177,7 @@ def test_episodic_missing_participation_and_location_edges_are_repaired():
         evidence=evidence,
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert {
         "subject": "User",
         "predicate": "ATTENDED",
@@ -213,7 +213,7 @@ def test_unsupported_orphan_entity_is_reported_and_removed():
         evidence="I like Python.",
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert not any(
         entity["name"] == "Unmentioned Package"
         for entity in result.memory["entities"]
@@ -264,7 +264,7 @@ def test_event_non_attendance_is_not_rewritten_as_positive_attendance():
         evidence=evidence,
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert {
         "subject": "User",
         "predicate": "DID_NOT_ATTEND",
@@ -286,7 +286,7 @@ def test_missing_negative_tool_relationship_is_recovered_without_positive_edge()
         evidence="I do not use Docker.",
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert result.memory["relationships"] == [{
         "subject": "User",
         "predicate": "DOES_NOT_USE",
@@ -315,7 +315,7 @@ def test_negative_semantic_assertion_does_not_create_positive_is_a_edge():
         evidence="Python is not a database.",
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert result.memory["relationships"] == [{
         "subject": "Python",
         "predicate": "IS_NOT_A",
@@ -345,6 +345,6 @@ def test_negation_in_another_clause_does_not_flip_positive_relationship():
         evidence="I use Docker but do not use Kubernetes.",
     )
 
-    assert not result.has_blocking_issues
+    assert not result.has_blocking_issues, result.issues
     assert result.memory["relationships"][0]["predicate"] == "USES"
     assert result.memory["metadata"].get("polarity") is None
