@@ -353,6 +353,40 @@ class MemoryIntegrityEngine:
                             evidence,
                         ))
 
+        # Explicit negative semantic copulas must not be stored as positive IS_A edges.
+        if memory_type == "semantic":
+            negative_match = re.search(
+                r"\\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\\s+[A-Z][A-Za-z0-9_.+#-]*)*)\\s+(?:is not|isn't)\\s+(?:a|an)\\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
+                evidence,
+                re.IGNORECASE,
+            )
+            if negative_match:
+                subject = negative_match.group("subject").strip()
+                obj = negative_match.group("object").strip()
+                self._ensure_entity(entities, subject, "Concept", repairs, evidence)
+                self._ensure_entity(entities, obj, "Concept", repairs, evidence)
+                subject_entity = self._find_entity(entities, subject)
+                object_entity = self._find_entity(entities, obj)
+                expected = {
+                    "subject": subject_entity["name"] if subject_entity else subject,
+                    "predicate": "IS_NOT_A",
+                    "object": object_entity["name"] if object_entity else obj,
+                }
+                if not any(
+                    isinstance(rel, dict)
+                    and self._norm(rel.get("subject")) == self._norm(expected["subject"])
+                    and normalize_relationship_predicate(str(rel.get("predicate", ""))) == "IS_NOT_A"
+                    and self._norm(rel.get("object")) == self._norm(expected["object"])
+                    for rel in relationships
+                ):
+                    relationships.append(expected)
+                    document.setdefault("metadata", {})["polarity"] = "negative"
+                    repairs.append(self._repair(
+                        "explicit_negative_semantic_relation", "relationships", None, expected,
+                        "Added a negative IS_A relation explicitly expressed in the source.",
+                        evidence,
+                    ))
+
         # Episodic relationships are reconstructed only from explicit event
         # wording and typed participant/location fields supported by the source.
         if memory_type == "episodic":
