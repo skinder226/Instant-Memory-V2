@@ -113,6 +113,7 @@ class MemoryIntegrityEngine:
         "IS_A": (r"\bis\s+(?:a|an)\b", r"\bare\s+(?:a|an)\b"),
         "LOCATED_IN": (r"\b(?:located|based)\s+in\b", r"\bin\b", r"\bat\b"),
         "ATTENDED": (r"\b(?:attend|attended|joined|participated\s+in|went\s+to)\b",),
+        "PARTICIPATED_IN": (r"\b(?:participat(?:e|ed|ing)\s+in|presented|agreed|contributed|spoke)\b",),
         "FOLLOWS_PROCEDURE": (r"\b(?:follow|follows|followed|use|uses)\b",),
         "DOES_NOT_USE": (r"\b(?:do not|don't|does not|doesn't|never)\s+use\b",),
         "DOES_NOT_LIKE": (r"\b(?:do not|don't|does not|doesn't|never)\s+(?:like|prefer|enjoy)\b",),
@@ -306,6 +307,69 @@ class MemoryIntegrityEngine:
                         repairs.append(self._repair(
                             "explicit_semantic_is_a", "relationships", None, expected,
                             "Added an IS_A relation explicitly expressed in the source.",
+                            evidence,
+                        ))
+
+        # Episodic relationships are reconstructed only from explicit event
+        # wording and typed participant/location fields supported by the source.
+        if memory_type == "episodic":
+            details = document.get("episodic_details")
+            details = details if isinstance(details, dict) else {}
+            event_match = re.search(
+                r"\b((?:[A-Za-z][\w'-]*\s+){0,3}(?:project\s+review|design\s+review|code\s+review|meeting|review|appointment|interview|conference|workshop|presentation|deployment|release|launch|incident|call|session))\b",
+                evidence,
+                re.IGNORECASE,
+            )
+            if event_match:
+                event_name = event_match.group(1).strip()
+                words = event_name.split()
+                while words and words[0].casefold() in {"the", "a", "an", "that", "this"}:
+                    words.pop(0)
+                event_name = " ".join(words)
+                participants = details.get("participants") or []
+                user_participates = any(
+                    self._norm(person) in {"user", "i", "me", "the user"}
+                    for person in participants
+                )
+                if speaker == "user" and user_participates:
+                    predicate = (
+                        "ATTENDED"
+                        if re.search(r"\b(attended|went to|joined)\b", evidence, re.IGNORECASE)
+                        else "PARTICIPATED_IN"
+                    )
+                    self._ensure_entity(entities, "User", "Person", repairs, evidence)
+                    self._ensure_entity(entities, event_name, "Event", repairs, evidence)
+                    expected = {"subject": "User", "predicate": predicate, "object": event_name}
+                    if not any(
+                        isinstance(rel, dict)
+                        and self._norm(rel.get("subject")) == "user"
+                        and normalize_relationship_predicate(str(rel.get("predicate", ""))) == predicate
+                        and self._norm(rel.get("object")) == self._norm(event_name)
+                        for rel in relationships
+                    ):
+                        relationships.append(expected)
+                        repairs.append(self._repair(
+                            "explicit_event_participation", "relationships", None, expected,
+                            "The source explicitly describes the user participating in this event.",
+                            evidence,
+                        ))
+
+                location = details.get("location")
+                if isinstance(location, str) and location.strip() and self._mentioned(location, evidence):
+                    self._ensure_entity(entities, event_name, "Event", repairs, evidence)
+                    self._ensure_entity(entities, location, "Location", repairs, evidence)
+                    expected = {"subject": event_name, "predicate": "LOCATED_IN", "object": location}
+                    if not any(
+                        isinstance(rel, dict)
+                        and self._norm(rel.get("subject")) == self._norm(event_name)
+                        and normalize_relationship_predicate(str(rel.get("predicate", ""))) == "LOCATED_IN"
+                        and self._norm(rel.get("object")) == self._norm(location)
+                        for rel in relationships
+                    ):
+                        relationships.append(expected)
+                        repairs.append(self._repair(
+                            "explicit_event_location", "relationships", None, expected,
+                            "The event and its location are both explicitly grounded in the source.",
                             evidence,
                         ))
 
