@@ -116,6 +116,9 @@ class MemoryIntegrityEngine:
         "FOLLOWS_PROCEDURE": (r"\b(?:follow|follows|followed|use|uses)\b",),
         "DOES_NOT_USE": (r"\b(?:do not|don't|does not|doesn't|never)\s+use\b",),
         "DOES_NOT_LIKE": (r"\b(?:do not|don't|does not|doesn't|never)\s+(?:like|prefer|enjoy)\b",),
+        "DOES_NOT_WORK_AT": (r"\b(?:do not|don't|does not|doesn't|never)\s+work\s+at\b",),
+        "DOES_NOT_LIVE_IN": (r"\b(?:do not|don't|does not|doesn't|never)\s+live\s+in\b",),
+        "DID_NOT_ATTEND": (r"\b(?:did not|didn't|never)\s+(?:attend|join|participate|go)\b",),
     }
 
     _NEGATIVE_PREDICATES = {
@@ -237,6 +240,8 @@ class MemoryIntegrityEngine:
                 value = str(number)
 
             predicate = normalize_relationship_predicate(rule.predicate)
+            if predicate.startswith(("DOES_NOT_", "DID_NOT_")):
+                document.setdefault("metadata", {})["polarity"] = "negative"
             expected = {"subject": rule.subject, "predicate": predicate, "object": value}
             self._ensure_entity(entities, rule.subject, rule.subject_type, repairs, evidence)
             self._ensure_entity(
@@ -281,6 +286,7 @@ class MemoryIntegrityEngine:
             match = re.search(
                 r"\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\s+[A-Z][A-Za-z0-9_.+#-]*)*)\s+is\s+(?:a|an)\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
                 evidence,
+                re.IGNORECASE,
             )
             if match:
                 subject = match.group("subject").strip()
