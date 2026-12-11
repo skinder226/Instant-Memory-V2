@@ -127,7 +127,7 @@ class MemoryIntegrityEngine:
         EvidenceRule(
             "explicit_user_dislike", ("personal",),
             (
-                r"\b(?:i|the user)\s+(?:do not|don't|does not|doesn't|never)\s+(?:like|likes|use|uses|prefer|prefers)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
+                r"\b(?:i|the user)\s+(?:do not|don't|does not|doesn't|never)\s+(?:like|likes|prefer|prefers)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=[,.!?;]|$)",
             ),
             "User", "Person", "DOES_NOT_LIKE",
         ),
@@ -284,11 +284,25 @@ class MemoryIntegrityEngine:
                 entities, value, self._infer_entity_type(value, predicate),
                 repairs, evidence,
             )
+            related_predicates = {predicate}
+            for positive_predicate, (negative_predicate, _pattern) in self._NEGATIVE_PREDICATES.items():
+                if predicate == positive_predicate:
+                    related_predicates.add(negative_predicate)
+                elif predicate == negative_predicate:
+                    related_predicates.add(positive_predicate)
+            single_valued = predicate in {"HAS_AGE", "HAS_NAME", "LIVES_IN"}
             matches = [
                 index for index, relation in enumerate(relationships)
                 if isinstance(relation, dict)
                 and self._norm(relation.get("subject")) == self._norm(rule.subject)
-                and normalize_relationship_predicate(str(relation.get("predicate", ""))) == predicate
+                and normalize_relationship_predicate(str(relation.get("predicate", ""))) in related_predicates
+                and (
+                    self._norm(relation.get("object")) == self._norm(value)
+                    or (
+                        single_valued
+                        and normalize_relationship_predicate(str(relation.get("predicate", ""))) == predicate
+                    )
+                )
             ]
             if matches:
                 index = matches[0]
