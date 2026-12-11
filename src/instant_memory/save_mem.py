@@ -57,7 +57,11 @@ _background_stop = threading.Event()
 _background_thread: threading.Thread | None = None
 _background_lock = threading.Lock()
 logger = logging.getLogger(__name__)
-_integrity_engine = MemoryIntegrityEngine(relationship_verifier=verify_relationship_evidence)
+_integrity_engine = MemoryIntegrityEngine(
+    relationship_verifier=(
+        verify_relationship_evidence if os.getenv("GROQ_API_KEY") else None
+    )
+)
 
 def _is_windows_console() -> bool:
     return os.name == "nt"
