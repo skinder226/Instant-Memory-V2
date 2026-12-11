@@ -483,11 +483,20 @@ def _save_extracted_memories(
 
     for raw_memory, document, validation_error in prepared:
         if validation_error is not None:
-            logger.warning(
-                "Extracted memory failed validation (%s); preserving its "
-                "payload and error in the returned failure record.",
-                type(validation_error).__name__,
+            
+            if hasattr(validation_error, "errors"):
+                error_details = validation_error.errors(include_url=False)
+            else:
+                error_details = str(validation_error)
+
+            logger.error(
+                "Extracted memory validation failed: %s",
+                error_details,
             )
+
+            if not quiet:
+                print(f"[bold red]Validation details: {error_details}[/bold red]")
+
             outcomes.append({
                 "status": "failed",
                 "memory": raw_memory,
