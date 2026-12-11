@@ -1,0 +1,238 @@
+from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
+
+
+def _engine():
+    return MemoryIntegrityEngine()
+
+
+def test_wrong_age_relationship_is_reconciled_to_source_evidence():
+    memory = {
+        "memory_type": "personal",
+        "content": "The user is 19 years old.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "18", "type": "Age"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "HAS_AGE",
+            "object": "18",
+        }],
+        "metadata": {},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence="My age is 19.",
+    )
+
+    assert not result.has_blocking_issues
+    assert result.memory["relationships"] == [{
+        "subject": "User",
+        "predicate": "HAS_AGE",
+        "object": "19",
+    }]
+    assert any(entity["name"] == "19" for entity in result.memory["entities"])
+    assert not any(entity["name"] == "18" for entity in result.memory["entities"])
+
+
+def test_relationship_object_endpoint_is_added_only_when_source_supports_it():
+    memory = {
+        "memory_type": "personal",
+        "content": "The user uses Docker.",
+        "entities": [{"name": "User", "type": "Person"}],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "USES",
+            "object": "Docker",
+        }],
+        "metadata": {},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence="I use Docker.",
+    )
+
+    assert not result.has_blocking_issues
+    assert {"name": "Docker", "type": "Concept"} in result.memory["entities"]
+
+
+def test_relationship_without_evidence_is_blocking():
+    memory = {
+        "memory_type": "personal",
+        "content": "The user likes Python.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Python",
+        }],
+        "metadata": {},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence="I like Python.",
+    )
+
+    assert result.has_blocking_issues
+    assert any(
+        issue["code"] == "relationship_not_supported_by_evidence"
+        for issue in result.issues
+    )
+
+
+def test_explicit_negation_is_preserved_in_graph_predicate():
+    memory = {
+        "memory_type": "personal",
+        "content": "The user does not use Docker.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Docker", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "USES",
+            "object": "Docker",
+        }],
+        "metadata": {"polarity": "positive"},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence="I do not use Docker.",
+    )
+
+    assert not result.has_blocking_issues
+    assert result.memory["relationships"][0]["predicate"] == "DOES_NOT_USE"
+    assert result.memory["metadata"]["polarity"] == "negative"
+
+
+def test_semantic_missing_is_a_relationship_is_repaired_from_evidence():
+    memory = {
+        "memory_type": "semantic",
+        "content": "Python is a programming language.",
+        "entities": [
+            {"name": "Python", "type": "Technology"},
+            {"name": "Programming language", "type": "Concept"},
+        ],
+        "relationships": [],
+        "semantic_details": {
+            "assertion_status": "explicit",
+            "supporting_evidence": [],
+        },
+        "metadata": {},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence="Python is a programming language.",
+    )
+
+    assert not result.has_blocking_issues
+    assert result.memory["relationships"] == [{
+        "subject": "Python",
+        "predicate": "IS_A",
+        "object": "programming language",
+    }]
+    assert result.memory["semantic_details"]["supporting_evidence"] == [
+        "Python is a programming language."
+    ]
+
+
+def test_episodic_missing_participation_and_location_edges_are_repaired():
+    evidence = (
+        "The user attended a project review in Seattle on March 14, 2025."
+    )
+    memory = {
+        "memory_type": "episodic",
+        "content": evidence,
+        "timespan": {"start": "2025-03-14", "end": "2025-03-14"},
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Seattle", "type": "Location"},
+        ],
+        "relationships": [],
+        "episodic_details": {
+            "event_id": None,
+            "participants": ["User"],
+            "location": "Seattle",
+            "actions": [{"order": 1, "action": "Presented the dashboard"}],
+        },
+        "metadata": {},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues
+    assert {
+        "subject": "User",
+        "predicate": "ATTENDED",
+        "object": "project review",
+    } in result.memory["relationships"]
+    assert {
+        "subject": "project review",
+        "predicate": "LOCATED_IN",
+        "object": "Seattle",
+    } in result.memory["relationships"]
+
+
+def test_unsupported_orphan_entity_is_reported_and_removed():
+    memory = {
+        "memory_type": "personal",
+        "content": "The user likes Python.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "Technology"},
+            {"name": "Unmentioned Package", "type": "Package"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "LIKES",
+            "object": "Python",
+        }],
+        "metadata": {},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence="I like Python.",
+    )
+
+    assert not result.has_blocking_issues
+    assert not any(
+        entity["name"] == "Unmentioned Package"
+        for entity in result.memory["entities"]
+    )
+    assert any(issue["code"] == "orphan_entity" for issue in result.issues)
+
+
+def test_temporal_memory_without_time_anchor_is_warned_not_silently_clean():
+    result = _engine().process(
+        {
+            "memory_type": "temporal",
+            "content": "The project has a deadline.",
+            "entities": [],
+            "relationships": [],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence="The project has a deadline.",
+    )
+
+    assert result.status == "valid_with_warnings"
+    assert any(issue["code"] == "temporal_anchor_missing" for issue in result.issues)
