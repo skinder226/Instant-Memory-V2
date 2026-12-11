@@ -2082,6 +2082,39 @@ class DeduplicationEngine:
                 incoming.model_dump(mode="python"),
                 other.raw,
             )
+
+            # Semantic similarity is candidate-generation evidence, not proof
+            # that two claims are the same proposition. When both memories
+            # have explicit relationships but share no subject/predicate slot,
+            # they describe different facts (for example, Python IS_A a
+            # programming language vs. Python USED_IN software development).
+            # Keep both rather than allowing category/tag/vector overlap to
+            # turn one proposition into an UPDATE of the other.
+            incoming_slots = {
+                (
+                    _normalise_entity(relation.subject),
+                    self._canonical_predicate(relation.predicate),
+                )
+                for relation in incoming.relationships
+            }
+            existing_slots = {
+                (
+                    _normalise_entity(str(relation.get("subject", ""))),
+                    self._canonical_predicate(str(relation.get("predicate", ""))),
+                )
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            }
+            distinct_propositions = bool(
+                typed_relation == "generic"
+                and incoming_slots
+                and existing_slots
+                and incoming_slots.isdisjoint(existing_slots)
+                and not same_normalized_content
+            )
+            if distinct_propositions:
+                typed_relation = "distinct"
+
             type_match = typed_relation not in {"type_mismatch", "distinct"}
             if not type_match:
                 identity = 0.0
