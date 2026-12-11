@@ -999,3 +999,118 @@ def test_real_extraction_save_pipeline_and_outbox_sync(real_stack, monkeypatch):
             user_id,
             document["memory_id"],
         )
+
+
+def test_real_typed_event_and_procedure_reach_mongodb_and_neo4j(real_stack):
+    user_id = real_stack.new_user("typed-graph")
+    event_id = f"evt_{real_stack.run_id}"
+    event_memory_id = f"{real_stack.run_id}_event"
+    procedure_id = f"proc_{real_stack.run_id}"
+    procedure_memory_id = f"{real_stack.run_id}_procedure"
+
+    event = MemorySchema.model_validate({
+        "memory_id": event_memory_id,
+        "user_id": user_id,
+        "memory_type": "episodic",
+        "content": "The user attended a project review in Seattle.",
+        "summary": "The user attended a project review.",
+        "category": "Event",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Seattle", "type": "Location"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "ATTENDED", "object": "Project Review"},
+            {"subject": "Project Review", "predicate": "LOCATED_IN", "object": "Seattle"},
+        ],
+        "timespan": {"start": "2025-03-14", "end": "2025-03-14"},
+        "episodic_details": {
+            "event_id": event_id,
+            "participants": ["User"],
+            "location": "Seattle",
+            "actions": [
+                {"order": 1, "action": "Presented the dashboard", "actor": "User"},
+                {"order": 2, "action": "Agreed to revise the budget", "actor": "User"},
+            ],
+        },
+        "confidence": 0.95,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    })
+    procedure = MemorySchema.model_validate({
+        "memory_id": procedure_memory_id,
+        "user_id": user_id,
+        "memory_type": "procedural",
+        "content": "The user follows the service release procedure.",
+        "summary": "Release the service.",
+        "category": "Procedure",
+        "entities": [],
+        "relationships": [],
+        "procedural_details": {
+            "procedure_id": procedure_id,
+            "name": "Release the service",
+            "purpose": "Deploy a service release",
+            "status": "followed",
+            "version": 1,
+            "steps": [
+                {"order": 1, "action": "Run the test suite"},
+                {"order": 2, "action": "Build the package"},
+                {"order": 3, "action": "Deploy to staging"},
+            ],
+        },
+        "confidence": 0.95,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    })
+
+    event_outcome = real_stack.engine.process(event)
+    procedure_outcome = real_stack.engine.process(procedure)
+    assert event_outcome["status"] == "processed"
+    assert procedure_outcome["status"] == "processed"
+
+    for memory_id in (event_memory_id, procedure_memory_id):
+        stored = real_stack.database.memories.find_one({
+            "user_id": user_id,
+            "memory_id": memory_id,
+        })
+        assert stored is not None
+        _drain_target(real_stack, "pinecone", user_id, memory_id)
+        _drain_target(real_stack, "neo4j", user_id, memory_id)
+
+    stored_event = real_stack.database.memories.find_one({
+        "user_id": user_id,
+        "memory_id": event_memory_id,
+    })
+    stored_procedure = real_stack.database.memories.find_one({
+        "user_id": user_id,
+        "memory_id": procedure_memory_id,
+    })
+    assert stored_event["episodic_details"]["event_id"] == event_id
+    assert stored_procedure["procedural_details"]["procedure_id"] == procedure_id
+
+    with real_stack.neo4j_driver.session() as session:
+        event_graph = session.run(
+            "MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})"
+            "-[:DESCRIBES_EVENT]->(e:Event {user_id: $user_id})"
+            " MATCH (e)-[:HAS_ACTION]->(a:EventAction {user_id: $user_id})"
+            " RETURN e.event_id AS event_id, collect(a.order) AS action_orders",
+            user_id=user_id,
+            memory_id=event_memory_id,
+        ).single()
+        assert event_graph is not None
+        assert event_graph["event_id"] == event_id
+        assert sorted(event_graph["action_orders"]) == [1, 2]
+
+        procedure_graph = session.run(
+            "MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})"
+            "-[:DESCRIBES_PROCEDURE]->(p:Procedure {user_id: $user_id})"
+            " MATCH (p)-[:HAS_STEP]->(s:ProcedureStep {user_id: $user_id})"
+            " RETURN p.procedure_id AS procedure_id, collect(s.order) AS step_orders",
+            user_id=user_id,
+            memory_id=procedure_memory_id,
+        ).single()
+        assert procedure_graph is not None
+        assert procedure_graph["procedure_id"] == procedure_id
+        assert sorted(procedure_graph["step_orders"]) == [1, 2, 3]
