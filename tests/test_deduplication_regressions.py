@@ -1,11 +1,10 @@
-
 from instant_memory.deduplication_engine import (
     DeduplicationEngine,
     MemoryCandidate,
     _record,
 )
+from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
 from instant_memory.schema import MemorySchema
-from instant_memory.save_mem import _ensure_age_relationship
 
 
 def make_age_memory(memory_id: str, age: int) -> MemorySchema:
@@ -34,82 +33,85 @@ def make_age_memory(memory_id: str, age: int) -> MemorySchema:
 
 def decide_age(incoming, existing):
     engine = object.__new__(DeduplicationEngine)
-
     candidate = MemoryCandidate(
         _record(existing.model_dump(mode="python")),
         "age-regression-test",
     )
-
     evidence = engine._evaluate(incoming, [candidate])
-
     return engine._decide(incoming, evidence)
 
 
 def test_different_ages_are_not_duplicates():
     old = make_age_memory("age-18", 18)
     new = make_age_memory("age-19", 19)
-
     decision = decide_age(new, old)
-
-    assert decision.operation != "duplicate"
-    assert decision.operation != "no_op"
+    assert decision.operation not in {"duplicate", "no_op"}
 
 
 def test_same_age_is_duplicate():
     old = make_age_memory("age-19-old", 19)
     new = make_age_memory("age-19-new", 19)
-
     decision = decide_age(new, old)
-
     assert decision.operation in {"duplicate", "no_op"}
 
 
-def test_missing_age_relationship_is_recovered():
-    memory = {
-        "content": "My age is 19.",
-        "relationships": [],
-        "entities": [],
-    }
-
-    _ensure_age_relationship(memory, "user")
-
+def test_missing_age_relationship_is_recovered_by_integrity_engine():
+    result = MemoryIntegrityEngine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user is 19 years old.",
+            "entities": [],
+            "relationships": [],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence="My age is 19.",
+    )
+    assert not result.has_blocking_issues
     assert {
         "subject": "User",
         "predicate": "HAS_AGE",
         "object": "19",
-    } in memory["relationships"]
+    } in result.memory["relationships"]
 
 
 def test_wrong_extracted_age_relationship_is_corrected():
-    memory = {
-        "content": "My age is 19.",
-        "relationships": [{
-            "subject": "User",
-            "predicate": "HAS_AGE",
-            "object": "18",
-        }],
-        "entities": [],
-    }
-
-    _ensure_age_relationship(memory, "user")
-
+    result = MemoryIntegrityEngine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user is 19 years old.",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "HAS_AGE",
+                "object": "18",
+            }],
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "18", "type": "Age"},
+            ],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence="My age is 19.",
+    )
     age_relations = [
-        relation
-        for relation in memory["relationships"]
+        relation for relation in result.memory["relationships"]
         if relation["predicate"] == "HAS_AGE"
     ]
-
     assert len(age_relations) == 1
     assert age_relations[0]["object"] == "19"
 
 
 def test_assistant_age_is_not_used_as_user_age():
-    memory = {
-        "content": "The user is 19 years old.",
-        "relationships": [],
-        "entities": [],
-    }
-
-    _ensure_age_relationship(memory, "assistant")
-
-    assert memory["relationships"] == []
+    result = MemoryIntegrityEngine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user is 19 years old.",
+            "relationships": [],
+            "entities": [],
+            "metadata": {},
+        },
+        speaker="assistant",
+        evidence="The user is 19 years old.",
+    )
+    assert result.memory["relationships"] == []
