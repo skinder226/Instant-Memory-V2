@@ -56,6 +56,14 @@ class MemoryIntegrityEngine:
     # not intended to replace the extractor or infer arbitrary relationships.
     _USER_RULES = (
         EvidenceRule(
+            "explicit_user_name", ("personal",),
+            (
+                r"\\bmy\\s+name\\s+is\\s+(?P<value>[A-Z][A-Za-z .'-]{0,50}?)(?=[,.!?;]|$)",
+                r"\\bthe\\s+user['’]s\\s+name\\s+is\\s+(?P<value>[A-Z][A-Za-z .'-]{0,50}?)(?=[,.!?;]|$)",
+            ),
+            "User", "Person", "HAS_NAME",
+        ),
+        EvidenceRule(
             "explicit_user_age", ("personal",),
             (
                 r"\bmy\s+age\s+is\s+(?P<value>\d{1,3})\b",
@@ -105,6 +113,7 @@ class MemoryIntegrityEngine:
     )
 
     _PREDICATE_CUES = {
+        "HAS_NAME": (r"\\bname\\s+is\\b", r"\\bcalled\\b"),
         "HAS_AGE": (r"\bage\s+is\b", r"\byears?\s+old\b"),
         "WORKS_AT": (r"\bwork(?:s|ed)?\s+at\b", r"\bemployed\s+by\b"),
         "LIVES_IN": (r"\blive(?:s|d)?\s+in\b", r"\bbased\s+in\b"),
@@ -183,9 +192,11 @@ class MemoryIntegrityEngine:
             relationships, support_text, speaker, metadata, repairs, issues
         )
         self._check_orphan_entities(
-            document, entities, relationships, support_text, issues
+            document, entities, relationships, support_text, repairs, issues
         )
-        self._validate_typed_memory(document, entities, support_text, repairs, issues)
+        self._validate_typed_memory(
+            document, entities, support_text, speaker, repairs, issues
+        )
         self._deduplicate_entities(entities, repairs)
         self._deduplicate_relationships(relationships, repairs)
 
@@ -492,7 +503,14 @@ class MemoryIntegrityEngine:
             cues = self._PREDICATE_CUES.get(predicate)
             subject_supported = (
                 self._mentioned(subject, evidence)
-                or (speaker == "user" and self._norm(subject) in {"user", "the user", "i", "me"})
+                or (
+                    speaker == "user"
+                    and self._norm(subject) in {"user", "the user", "i", "me"}
+                )
+                or (
+                    speaker == "assistant"
+                    and self._norm(subject) in {"assistant", "i", "me", "myself"}
+                )
             )
             object_supported = self._mentioned(obj, evidence)
             cue_supported = bool(cues and any(
@@ -552,11 +570,34 @@ class MemoryIntegrityEngine:
         document: dict[str, Any],
         entities: list[Any],
         evidence: str,
+        speaker: str,
         repairs: list[dict[str, Any]],
         issues: list[dict[str, Any]],
     ) -> None:
         memory_type = document.get("memory_type")
-        if memory_type == "semantic":
+        if memory_type == "personal":
+            first_person = bool(re.search(
+                r"\\b(?:i|me|my|myself|the user|user)\\b",
+                evidence,
+                re.IGNORECASE,
+            ))
+            if first_person and not document.get("relationships"):
+                issues.append(self._issue(
+                    "personal_relationship_missing",
+                    "A first-person personal fact has no structured relationship.",
+                    "relationships",
+                    "warning",
+                ))
+            polarity = (document.get("metadata") or {}).get("polarity")
+            if polarity is not None and polarity not in {"positive", "negative", "uncertain"}:
+                issues.append(self._issue(
+                    "personal_polarity_invalid",
+                    "Personal memory polarity must be positive, negative, or uncertain.",
+                    "metadata.polarity",
+                    "blocking",
+                ))
+
+        elif memory_type == "semantic":
             details = document.get("semantic_details")
             if not isinstance(details, dict):
                 issues.append(self._issue(
@@ -704,13 +745,36 @@ class MemoryIntegrityEngine:
                 ))
 
         elif memory_type == "task":
-            # Tasks may be ongoing without a date or explicit status. Preserve
-            # them, but flag a completely unanchored task payload.
-            if not str(document.get("content") or "").strip():
+            # Tasks may be ongoing without a due date. Still require language
+            # that describes an actionable goal, plan, or piece of work.
+            content = str(document.get("content") or "")
+            if not content.strip():
                 issues.append(self._issue(
                     "task_content_missing",
                     "Task memories require non-empty content.",
                     "content",
+                    "blocking",
+                ))
+            elif evidence and not re.search(
+                r"\\b(build|create|implement|fix|test|deploy|finish|complete|learn|research|migrate|design|write|prepare|review|plan|work on|develop|investigate|refactor|integrate|study|improve|maintain|launch)\\b",
+                evidence,
+                re.IGNORECASE,
+            ):
+                issues.append(self._issue(
+                    "task_action_not_grounded",
+                    "Task content has no clearly grounded action or goal in the source.",
+                    "content",
+                    "warning",
+                ))
+            status = (document.get("metadata") or {}).get("task_status")
+            if status is not None and status not in {
+                "planned", "in_progress", "blocked", "completed",
+                "cancelled", "on_hold",
+            }:
+                issues.append(self._issue(
+                    "task_status_invalid",
+                    "metadata.task_status is not a supported task state.",
+                    "metadata.task_status",
                     "blocking",
                 ))
 
@@ -895,7 +959,7 @@ class MemoryIntegrityEngine:
         value = str(name or "").strip()
         if not value or not text:
             return False
-        if value.casefold() in {"user", "the user", "i", "me", "my"}:
+        if value.casefold() in {"user", "the user", "i", "me", "my", "assistant", "the assistant"}:
             return True
         return re.search(
             r"(?<![A-Za-z0-9_])" + re.escape(value) + r"(?![A-Za-z0-9_])",
