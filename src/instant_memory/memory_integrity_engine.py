@@ -563,7 +563,7 @@ class MemoryIntegrityEngine:
         expected_negative: bool | None = None,
     ) -> bool:
         """Check predicate wording and object in the same local clause."""
-        separators = r"[.!?;]|\\b(?:but|however|although|whereas|while)\\b"
+        separators = r"[.!?;]|\b(?:but|however|although|whereas|while)\b"
         for pattern in patterns:
             for match in re.finditer(pattern, evidence, re.IGNORECASE):
                 left = re.split(
@@ -652,8 +652,8 @@ class MemoryIntegrityEngine:
                     }
                 ]
                 cues = tuple(
-                    r"\\b" + re.escape(term.rstrip("s"))
-                    + r"(?:s|ed|ing)?\\b"
+                    r"\b" + re.escape(term.rstrip("s"))
+                    + r"(?:s|ed|ing)?\b"
                     for term in predicate_terms
                 )
             cue_supported = bool(cues) and self._cue_applies_to_object(
