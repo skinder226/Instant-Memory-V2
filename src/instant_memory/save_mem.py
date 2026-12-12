@@ -569,6 +569,21 @@ def _preserve_explicit_user_usage_qualifier(
             break
 
     if selected_index is None:
+        # The extractor may preserve the personal content but omit its edge.
+        # Match that personal memory by the explicitly named resource so the
+        # purpose is not lost while the integrity engine repairs its graph.
+        for index, memory in enumerate(memories):
+            if (
+                isinstance(memory, dict)
+                and memory.get("memory_type") == "personal"
+                and _normalise_entity(resource) in _normalise_entity(
+                    str(memory.get("content", ""))
+                )
+            ):
+                selected_index = index
+                break
+
+    if selected_index is None:
         for index, memory in enumerate(memories):
             if not isinstance(memory, dict):
                 continue
