@@ -208,12 +208,25 @@ def _validate_memory_with_corrections(
                 f"JEV still did not verify the extraction: {details}"
             )
 
+        rejected_memory = candidate
         candidate = _correct_extracted_memory(
             original_input=original_input,
-            rejected_memory=candidate,
+            rejected_memory=rejected_memory,
             verifier_feedback=unsupported,
             correction_attempt=correction_attempt + 1,
         )
+        previous_relationships = rejected_memory.get("relationships")
+        corrected_relationships = candidate.get("relationships")
+        if (
+            candidate.get("memory_type") != rejected_memory.get("memory_type")
+            or not isinstance(previous_relationships, list)
+            or not isinstance(corrected_relationships, list)
+            or len(corrected_relationships) != len(previous_relationships)
+        ):
+            raise ValueError(
+                "Groq correction changed the memory type or relationship count; "
+                "the corrected extraction was rejected without saving."
+            )
         if not isinstance(candidate.get("source"), dict):
             candidate["source"] = {}
         candidate["source"]["evidence"] = original_input
