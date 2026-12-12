@@ -2026,6 +2026,10 @@ class DeduplicationEngine:
             existing_predicates = {value[1] for value in existing_relationships}
             incoming_objects = {value[2] for value in incoming_relationships}
             existing_objects = {value[2] for value in existing_relationships}
+            relationship_superset = (
+                bool(existing_relationships)
+                and incoming_relationships > existing_relationships
+            )
             complementary_predicates = bool(
                 incoming_subjects & existing_subjects
                 and incoming_predicates
@@ -2077,6 +2081,11 @@ class DeduplicationEngine:
                     and same_category
                 )
             ) else 0.0
+            # A strict relationship superset contains an additional assertion,
+            # not merely a richer version of the existing fact. Keep it as a
+            # separate memory rather than updating or suppressing the old one.
+            if relationship_superset:
+                structural = 0.0
             temporal_evaluation = self._temporal(incoming, other.raw)
             same_normalized_content = _normalise(incoming.content) == _normalise(other.content)
             periods_are_distinct = temporal_evaluation.relation in {"later", "historical"}
