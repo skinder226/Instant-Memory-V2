@@ -1375,3 +1375,77 @@ def test_graph_candidate_search_includes_dependency_entities_and_direction():
         "backend development",
     ]
     assert graph.current_session.params["predicates"] == ["DEPENDS_ON"]
+
+
+def test_connected_memories_sharing_context_entity_are_withheld_on_jev_failure(
+    monkeypatch,
+):
+    from instant_memory.save_mem import (
+        _save_extracted_memories,
+        RelationshipVerificationUnavailable,
+    )
+
+    def raw_memory(content, *, predicate, object_name, category):
+        data = memory(
+            "unused",
+            content,
+            category=category,
+            predicate=predicate,
+            object_name=object_name,
+        ).model_dump(mode="python")
+        for generated_field in ("memory_id", "user_id", "validity", "source"):
+            data.pop(generated_field, None)
+        return data
+
+    employment = raw_memory(
+        "The user works at Google.",
+        predicate="WORKS_AT",
+        object_name="Google",
+        category="Employment",
+    )
+    usage = raw_memory(
+        "The user uses C++ at Google.",
+        predicate="USES",
+        object_name="C++",
+        category="Programming Language Usage",
+    )
+    usage["entities"].append({"name": "Google", "type": "Organization"})
+    usage["relationships"].append({
+        "subject": "User",
+        "predicate": "USES_AT",
+        "object": "Google",
+    })
+
+    def validate(candidate, **_kwargs):
+        if candidate["content"] == usage["content"]:
+            raise RelationshipVerificationUnavailable(
+                "JEV timed out while verifying the usage memory."
+            )
+        return SimpleNamespace(has_blocking_issues=False, memory=candidate)
+
+    saved = []
+    monkeypatch.setattr(
+        "instant_memory.save_mem._start_background_sync",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "instant_memory.save_mem._validate_memory_with_corrections",
+        validate,
+    )
+    monkeypatch.setattr(
+        "instant_memory.save_mem.save_memory_to_engine",
+        lambda document: saved.append(document) or {"status": "processed"},
+    )
+
+    outcomes = _save_extracted_memories(
+        "test-user",
+        "I work at Google and I use C++ there.",
+        [employment, usage],
+        "user",
+        quiet=True,
+    )
+
+    assert saved == []
+    assert [item["status"] for item in outcomes] == ["failed", "failed"]
+    assert "connected memory" in outcomes[0]["error"]
+    assert "JEV timed out" in outcomes[1]["error"]
