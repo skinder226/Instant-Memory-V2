@@ -110,7 +110,9 @@ a different type instead of being returned incomplete:
   assistant/agent, or another person. Do not rewrite an agent's actions as
   the user's actions.
 - The application supplies the message speaker for source attribution.
-- metadata contains deduplication hints and explicit entity dependencies:
+- metadata contains deduplication hints and explicit entity dependencies.
+  EVERY memory's metadata object MUST include "depends_on": {} when no
+  dependency is explicitly stated.
   - fact_key: when there is exactly one relationship, the lowercase
     "subject|predicate" pair (for example "user|works_at"). Otherwise null.
   - tags: concise tags directly supported by the statement, else [].
@@ -627,6 +629,10 @@ Check every memory against this list and fix it before returning:
   flipped? A "not" must still be a NOT_ predicate with polarity "negative".
 - Are there unsupported facts?
 - Are there exact duplicate memories?
+- Does every metadata object contain depends_on as an object, using {}
+  when no explicit dependency exists?
+- Does every depends_on entry preserve dependent -> dependency direction,
+  reference two entities in the same memory, and have direct source support?
 
 If a relationship endpoint is missing, add the missing entity with the most
 appropriate entity type. Never return a relationship with a missing entity.
