@@ -286,6 +286,7 @@ class MemoryIntegrityEngine:
         memory_content = memory_content if isinstance(memory_content, str) else ""
         if not evidence or not memory_content:
             return
+        rule_evidence = evidence
         for rule in self._USER_RULES:
             if memory_type not in rule.memory_types or speaker != "user":
                 continue
