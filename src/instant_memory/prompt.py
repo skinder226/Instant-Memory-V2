@@ -165,8 +165,30 @@ NAMING AND PREDICATES:
 - Include "User" as a Person entity whenever the memory involves the user.
 - Use canonical predicates in UPPER_SNAKE_CASE. For employment, always use
   exactly "WORKS_AT" (past or present; the timespan carries the period).
-  Other canonical names: "HAS_NAME", "HAS_AGE", "LIVES_IN", "LOCATED_IN",
-  "USES". Do not invent a new spelling for the same meaning.
+  Other canonical names include "HAS_NAME", "HAS_AGE", "LIVES_IN",
+  "LOCATED_IN", "USES", "USED_FOR", and "SERVES_AS". Use the most precise
+  predicate that expresses the stated relationship; do not invent a new
+  spelling for the same meaning.
+- GRAPH DECOMPOSITION (IMPORTANT):
+  - Represent a tool/technology and its stated purpose as a chain of
+    independently meaningful relationships, not as a compound tool entity.
+  - For a statement such as "I use Python for backend development", create:
+    User --USES--> Python
+    Python --USED_FOR--> Backend Development
+    Add User, Python, and Backend Development as entities with exact endpoint
+    spelling. Do NOT create "Python for backend development" as an entity.
+  - Apply this rule to any technology, tool, library, framework, database,
+    platform, or resource and any explicitly stated purpose. Examples include
+    Docker used for containerization and React used for frontend development.
+  - For an explicit role or function ("I use MongoDB as my primary database"),
+    create User --USES--> MongoDB and MongoDB --SERVES_AS--> Primary Database.
+  - Only create the second edge when the purpose/role is explicitly stated.
+    Never infer a purpose from world knowledge or from the technology name.
+  - Keep compound names that are actual named entities (for example, a
+    product name or project name) intact. Decompose the relationship, not
+    the proper name.
+  - Every edge must be directly supported by the source evidence and must
+    pass relationship verification independently.
 - For an explicit age statement about the user, always create a HAS_AGE
   relationship. Example: "My age is 19" produces
   {"subject": "User", "predicate": "HAS_AGE", "object": "19"} and the
