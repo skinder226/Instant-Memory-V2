@@ -349,3 +349,52 @@ def test_jev_missing_api_key_is_a_verifier_failure():
                 "object": "Docker",
             }],
         )
+
+
+def test_correction_cannot_bypass_jev_by_dropping_rejected_relationship(monkeypatch):
+    from instant_memory import save_mem
+
+    memory = {
+        "memory_type": "personal",
+        "content": "The user likes Python.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "LIKES",
+            "object": "Python",
+        }],
+        "metadata": {},
+    }
+    corrected = {
+        **memory,
+        "relationships": [],
+    }
+    calls = {"verify": 0, "correct": 0}
+
+    class FakeEngine:
+        def process(self, candidate, *, speaker, evidence):
+            calls["verify"] += 1
+            return _blocking_result(
+                candidate, "relationship_not_supported_by_evidence"
+            )
+
+    def fake_invoke(_messages):
+        calls["correct"] += 1
+        return type("Response", (), {"content": json.dumps(corrected)})()
+
+    monkeypatch.setattr(save_mem, "_integrity_engine", FakeEngine())
+    monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
+    monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
+
+    with pytest.raises(ValueError, match="changed the memory type or relationship count"):
+        save_mem._validate_memory_with_corrections(
+            memory,
+            user_id="test-user",
+            speaker="user",
+            original_input="I like Python.",
+        )
+
+    assert calls == {"verify": 1, "correct": 1}
