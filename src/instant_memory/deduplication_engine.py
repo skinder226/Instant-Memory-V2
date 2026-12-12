@@ -1759,6 +1759,22 @@ class DeduplicationEngine:
                     for relation in memory.relationships
                     if relation.predicate.strip()
                 }
+                dependency_map = (
+                    memory.metadata.get("depends_on", {})
+                    if isinstance(memory.metadata, Mapping)
+                    else {}
+                )
+                if isinstance(dependency_map, Mapping):
+                    for dependent, dependency in dependency_map.items():
+                        if not isinstance(dependent, str) or not isinstance(dependency, str):
+                            continue
+                        dependent_key = _normalise_entity(dependent).casefold()
+                        dependency_key = _normalise_entity(dependency).casefold()
+                        if not dependent_key or not dependency_key:
+                            continue
+                        entity_keys.update((dependent_key, dependency_key))
+                        subject_keys.add(dependent_key)
+                        predicates.add("DEPENDS_ON")
                 entity_keys.update(subject_keys)
                 object_keys = {
                     _normalise_entity(relation.object).casefold()
