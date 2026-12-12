@@ -100,7 +100,7 @@ class MemoryIntegrityEngine:
         EvidenceRule(
             "explicit_user_tool_use", ("personal",),
             (
-                r"\b(?:i|the user)\s+(?:currently\s+)?use\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=\s+(?:for|as|but|however|although|whereas)\b|[,.!?;]|$)",
+                r"\b(?:i|the user)\s+(?:currently\s+)?use\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=\s+(?:for|as|at|there|but|however|although|whereas)\b|[,.!?;]|$)",
             ),
             "User", "Person", "USES",
         ),
