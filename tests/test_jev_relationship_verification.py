@@ -263,3 +263,89 @@ def test_correction_loop_stops_after_two_attempts(monkeypatch):
         )
 
     assert calls == {"verify": 3, "correct": 2}
+
+
+def _integrity_memory():
+    return {
+        "memory_type": "personal",
+        "content": "The user uses Docker.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Docker", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "USES",
+            "object": "Docker",
+        }],
+        "metadata": {},
+    }
+
+
+def test_integrity_engine_accepts_jev_verdict_bound_to_exact_source():
+    from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
+
+    def verifier(evidence, _speaker, _memory_type, _relationships):
+        return [{
+            "index": 0,
+            "verdict": "supported",
+            "evidence": evidence,
+            "reason": "JEV supports this claim.",
+        }]
+
+    result = MemoryIntegrityEngine(
+        relationship_verifier=verifier
+    ).process(
+        _integrity_memory(),
+        speaker="user",
+        evidence="I use Docker.",
+    )
+
+    assert not result.has_blocking_issues
+    assert not any(
+        issue["code"] == "relationship_verification_unavailable"
+        for issue in result.issues
+    )
+
+
+def test_malformed_verifier_output_is_unavailable_not_extraction_rejection():
+    from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
+
+    def malformed_verifier(_evidence, _speaker, _memory_type, _relationships):
+        return [{
+            "index": 7,
+            "verdict": "supported",
+            "evidence": "I use Docker.",
+        }]
+
+    result = MemoryIntegrityEngine(
+        relationship_verifier=malformed_verifier
+    ).process(
+        _integrity_memory(),
+        speaker="user",
+        evidence="I use Docker.",
+    )
+
+    assert result.has_blocking_issues
+    assert any(
+        issue["code"] == "relationship_verification_unavailable"
+        for issue in result.issues
+    )
+    assert not any(
+        issue["code"] == "relationship_not_supported_by_evidence"
+        for issue in result.issues
+    )
+
+
+def test_jev_missing_api_key_is_a_verifier_failure():
+    with pytest.raises(JevError, match="OPENROUTER_API_KEY"):
+        JevClient("").verify_relationships(
+            evidence="I use Docker.",
+            speaker="user",
+            memory_type="personal",
+            relationships=[{
+                "subject": "User",
+                "predicate": "USES",
+                "object": "Docker",
+            }],
+        )
