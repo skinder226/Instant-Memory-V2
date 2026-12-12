@@ -45,7 +45,6 @@ from .prompt import MEMORY_EXTRACTION_PROMPT
 from .memory_type_utils import canonical_type_identity
 from .deduplication_engine import (
     JevClient,
-    JevError,
     REVIEW_ANSWER_TIMEOUT,
     _is_explicit_correction,
     _normalise,
