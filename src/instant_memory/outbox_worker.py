@@ -650,6 +650,35 @@ class OutboxWorker:
                 "predicate": predicate,
             })
 
+        # Materialize validated metadata dependencies as graph edges as well.
+        # MongoDB retains the canonical dependent -> dependency mapping; this
+        # edge is a derived Neo4j representation scoped to this memory.
+        metadata = memory.get("metadata") or {}
+        dependencies = metadata.get("depends_on", {}) if isinstance(metadata, dict) else {}
+        if isinstance(dependencies, dict):
+            existing_edges = {
+                (item["subject_key"], item["predicate"], item["object_key"])
+                for item in relationships
+            }
+            for dependent, dependency in dependencies.items():
+                if not isinstance(dependent, str) or not isinstance(dependency, str):
+                    continue
+                subject = dependent.strip()
+                obj = dependency.strip()
+                if not subject or not obj:
+                    continue
+                add_entity(subject)
+                add_entity(obj)
+                edge = (subject.lower(), "DEPENDS_ON", obj.lower())
+                if edge in existing_edges:
+                    continue
+                relationships.append({
+                    "subject_key": edge[0],
+                    "predicate": edge[1],
+                    "object_key": edge[2],
+                })
+                existing_edges.add(edge)
+
         updated_at = memory.get("updated_at")
         timespan = memory.get("timespan") or {}
         source = memory.get("source") or {}
