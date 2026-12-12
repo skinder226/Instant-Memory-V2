@@ -193,3 +193,51 @@ def test_age_evidence_does_not_leak_into_sibling_employment_memory():
         relation.get("predicate") == "HAS_AGE"
         for relation in result.memory["relationships"]
     )
+
+
+def test_shared_employment_relation_does_not_make_extra_fact_a_duplicate():
+    existing = MemorySchema.model_validate({
+        "memory_id": "google-employment",
+        "user_id": "relationship-superset-test",
+        "memory_type": "personal",
+        "content": "The user works at Google.",
+        "summary": "User works at Google.",
+        "category": "Employment",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Google", "type": "Organization"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Google",
+        }],
+        "confidence": 0.99,
+        "importance": 0.8,
+        "stability": "stable",
+        "reusability": "high",
+    })
+    incoming = MemorySchema.model_validate({
+        "memory_id": "google-cpp-usage",
+        "user_id": "relationship-superset-test",
+        "memory_type": "personal",
+        "content": "The user works at Google and uses C++ there.",
+        "summary": "User uses C++ at Google.",
+        "category": "Employment",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Google", "type": "Organization"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "WORKS_AT", "object": "Google"},
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+        ],
+        "confidence": 0.99,
+        "importance": 0.8,
+        "stability": "stable",
+        "reusability": "high",
+    })
+
+    decision = decide_age(incoming, existing)
+    assert decision.operation not in {"duplicate", "no_op"}, repr(decision)
