@@ -1449,3 +1449,56 @@ def test_connected_memories_sharing_context_entity_are_withheld_on_jev_failure(
     assert [item["status"] for item in outcomes] == ["failed", "failed"]
     assert "connected memory" in outcomes[0]["error"]
     assert "JEV timed out" in outcomes[1]["error"]
+
+
+def test_groq_correction_cannot_rewrite_a_jev_supported_relationship(monkeypatch):
+    original = {
+        "memory_type": "personal",
+        "content": "The user uses C++ at Google.",
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+            {"subject": "User", "predicate": "USES_AT", "object": "Google"},
+        ],
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+            {"name": "Google", "type": "Organization"},
+        ],
+        "metadata": {},
+        "source": {},
+    }
+    corrected = {
+        **original,
+        "content": "The user works at Google and uses C++ there.",
+        "relationships": [
+            {"subject": "User", "predicate": "WORKS_AT", "object": "Google"},
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+        ],
+    }
+    blocking_result = SimpleNamespace(
+        issues=[{
+            "severity": "blocking",
+            "code": "relationship_not_supported_by_evidence",
+            "path": "relationships[1]",
+            "message": "JEV marked USES_AT insufficient.",
+        }],
+        memory=original,
+    )
+    monkeypatch.setattr(
+        save_mem_module._integrity_engine,
+        "process",
+        lambda *_args, **_kwargs: blocking_result,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_correct_extracted_memory",
+        lambda **_kwargs: corrected,
+    )
+
+    with pytest.raises(ValueError, match="changed a relationship that JEV had not rejected"):
+        save_mem_module._validate_memory_with_corrections(
+            original,
+            user_id="correction-regression-user",
+            speaker="user",
+            original_input="I work at Google and I use C++ there.",
+        )
