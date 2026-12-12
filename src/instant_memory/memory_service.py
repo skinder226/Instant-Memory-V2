@@ -73,19 +73,19 @@ def save_memory(
 
         except RETRYABLE as exc:
             if attempt == max_retries:
-                logger.error(
-                    "save_memory failed after %d attempts "
-                    "(memory_id=%s): %r",
-                    attempt + 1, memory_id, exc,
+                logger.exception(
+                    "Save failed after %d attempts (memory_id=%s).",
+                    attempt + 1, memory_id,
                 )
                 raise
 
             delay = backoff_seconds * (2 ** attempt)
 
             logger.warning(
-                "Transient error (memory_id=%s, attempt %d/%d), "
-                "retrying in %.1fs: %r",
-                memory_id, attempt + 1, max_retries + 1, delay, exc,
+                "RETRY: transient save error (memory_id=%s, attempt %d/%d), "
+                "retrying in %.1fs. Error: %s: %s",
+                memory_id, attempt + 1, max_retries + 1, delay,
+                type(exc).__name__, exc,
             )
 
             time.sleep(delay)
