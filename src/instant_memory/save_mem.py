@@ -535,8 +535,14 @@ def _preserve_explicit_user_usage_qualifier(
         return memories
 
     resource = match.group("resource").strip(" \t,")
-    purpose = match.group("purpose").strip(" \t,")
+    raw_purpose = match.group("purpose").strip(" \t,")
     qualifier = match.group("qualifier").casefold()
+    possessive_purpose = bool(
+        re.match(r"^(?:my|our)\s+", raw_purpose, re.IGNORECASE)
+    )
+    purpose = re.sub(
+        r"^(?:my|our)\s+", "", raw_purpose, flags=re.IGNORECASE
+    )
     if (
         not resource or not purpose
         or re.search(r"\band\b", resource, re.IGNORECASE)
@@ -544,11 +550,12 @@ def _preserve_explicit_user_usage_qualifier(
     ):
         return memories
 
+    purpose_phrase = f"their {purpose}" if possessive_purpose else purpose
     expected_predicate = "USES_FOR" if qualifier == "for" else "USES_AS"
     expected_content = (
-        f"The user uses {resource} for {purpose}."
+        f"The user uses {resource} for {purpose_phrase}."
         if qualifier == "for"
-        else f"The user uses {resource} as {purpose}."
+        else f"The user uses {resource} as {purpose_phrase}."
     )
 
     def has_relation(memory: dict[str, Any], subject: str, predicate: str, obj: str) -> bool:
@@ -622,10 +629,11 @@ def _preserve_explicit_user_usage_qualifier(
     # Relationship endpoints must reuse the canonical entity spelling.
     resource = entity_by_name[_normalise_entity(resource)]["name"]
     purpose = entity_by_name[_normalise_entity(purpose)]["name"]
+    purpose_phrase = f"their {purpose}" if possessive_purpose else purpose
     expected_content = (
-        f"The user uses {resource} for {purpose}."
+        f"The user uses {resource} for {purpose_phrase}."
         if qualifier == "for"
-        else f"The user uses {resource} as {purpose}."
+        else f"The user uses {resource} as {purpose_phrase}."
     )
     normalized["content"] = expected_content
     normalized["summary"] = expected_content.rstrip(".")
