@@ -151,7 +151,10 @@ class MemoryIntegrityEngine:
         "USES": (r"\buse(?:s|d|ing)?\b",),
         "USES_FOR": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bfor\b",),
         "USES_AS": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bas\b",),
-        "USED_FOR": (r"\b(?:is\s+)?used\s+for\b",),
+        "USED_FOR": (
+            r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bfor\b",
+            r"\b(?:is\s+)?used\s+for\b",
+        ),
         "SERVES_AS": (r"\bserves?\s+as\b",),
         "LIKES": (r"\b(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\b",),
         "IS_A": (r"\bis\s+(?:a|an)\b", r"\bare\s+(?:a|an)\b"),
@@ -650,6 +653,13 @@ class MemoryIntegrityEngine:
             if cues is None:
                 continue
             subject = str(relation.get("subject", "")).strip()
+            # If the source uses a paraphrase outside our deterministic
+            # cue vocabulary, leave semantic interpretation to JEV. When a
+            # cue is present, enforce its grammatical actor position.
+            if not any(
+                re.search(cue, evidence, re.IGNORECASE) for cue in cues
+            ):
+                continue
             if not self._subject_is_clause_actor(
                 subject, evidence, cues, speaker
             ):
