@@ -685,13 +685,13 @@ def _resolve_explicit_there_context(
         return memories
 
     match = re.search(
-        r"\\b(?:i|the user)\\s+(?:work|works|worked|am working|was working)\\s+at\\s+"
-        r"(?P<context>[A-Z][\\w&.' -]{1,60}?)"
-        r"(?=\\s+(?:and|,)\\s+(?:i|the user)\\b)"
-        r"\\s+(?:and|,)\\s+(?:i|the user)\\s+"
-        r"(?:(?:also|currently)\\s+)*(?:use|uses|used|am using)\\s+"
-        r"(?P<resource>[A-Z][\\w.+#-]{0,50}?)\\s+"
-        r"(?:there|at that (?:company|organization|workplace))\\b",
+        r"\b(?:i|the user)\s+(?:work|works|worked|am working|was working)\s+at\s+"
+        r"(?P<context>[A-Z][\w&.' -]{1,60}?)"
+        r"(?=\s+(?:and|,)\s+(?:i|the user)\b)"
+        r"\s+(?:and|,)\s+(?:i|the user)\s+"
+        r"(?:(?:also|currently)\s+)*(?:use|uses|used|am using)\s+"
+        r"(?P<resource>[A-Z][\w.+#-]{0,50}?)\s+"
+        r"(?:there|at that (?:company|organization|workplace))\b",
         user_input,
         re.IGNORECASE,
     )
@@ -710,7 +710,7 @@ def _resolve_explicit_there_context(
         content = str(memory.get("content", ""))
         if (
             _normalise_entity(resource) in _normalise_entity(content)
-            and re.search(r"\\buse(?:s|d|ing)?\\b", content, re.IGNORECASE)
+            and re.search(r"\buse(?:s|d|ing)?\b", content, re.IGNORECASE)
         ):
             selected = index
             break
