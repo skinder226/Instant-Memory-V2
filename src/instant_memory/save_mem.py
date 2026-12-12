@@ -289,10 +289,7 @@ def _validate_memory_with_corrections(
         corrected_keys = [
             relationship_key(item) for item in corrected_relationships
         ]
-        if any(
-            corrected_keys.count(key) > unsupported_keys.count(key)
-            for key in unsupported_keys
-        ):
+        if any(corrected_keys.count(key) > 0 for key in unsupported_keys):
             raise ValueError(
                 "Groq correction retained a relationship that JEV had rejected; "
                 "the corrected extraction was rejected without saving."
