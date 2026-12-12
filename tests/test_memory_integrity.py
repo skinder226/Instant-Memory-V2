@@ -779,3 +779,34 @@ def test_depends_on_must_be_a_mapping():
     )
     assert result.has_blocking_issues
     assert any(i["code"] == "dependency_map_invalid" for i in result.issues)
+
+
+def test_source_level_user_rule_does_not_leak_into_an_unrelated_memory():
+    memory = {
+        "memory_type": "personal",
+        "content": "The user works at Google.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Google", "type": "Organization"},
+            {"name": "C++", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Google",
+        }],
+        "metadata": {},
+    }
+
+    result = _engine().process(
+        memory,
+        speaker="user",
+        evidence="I work at Google and I use C++ there.",
+    )
+
+    assert not result.has_blocking_issues, result.issues
+    assert result.memory["relationships"] == [{
+        "subject": "User",
+        "predicate": "WORKS_AT",
+        "object": "Google",
+    }]
