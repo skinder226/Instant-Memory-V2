@@ -243,11 +243,9 @@ class GraphFactory:
                 raise ValueError(
                     "episodic_details require memory_type='episodic'."
                 )
-            event_key = (
-                f"{episodic['event_id']}:{memory_id}"
-                if episodic.get("event_id")
-                else memory_id
-            )
+            # Shared identity links observations of the same event.
+            # The memory_id remains on the describing edge for provenance.
+            event_key = str(episodic.get("event_id") or memory_id)
             typed_nodes.append({
                 "label": "Event",
                 "user_id": user_id,
@@ -270,11 +268,9 @@ class GraphFactory:
                 raise ValueError(
                     "procedural_details require memory_type='procedural'."
                 )
-            procedure_key = (
-                f"{procedural['procedure_id']}:{memory_id}"
-                if procedural.get("procedure_id")
-                else memory_id
-            )
+            # Share the procedure node across observations/versions;
+            # each step below keeps its originating memory_id.
+            procedure_key = str(procedural.get("procedure_id") or memory_id)
             typed_nodes.append({
                 "label": "Procedure",
                 "user_id": user_id,
@@ -297,12 +293,15 @@ class GraphFactory:
                     "label": "ProcedureStep",
                     "user_id": user_id,
                     "procedure_key": procedure_key,
+                    "memory_id": memory_id,
+                    "step_key": f"{procedure_key}:{memory_id}:{step.get('order')}",
                     **step,
                 })
                 typed_relationships.append({
                     "type": "HAS_STEP",
                     "memory_id": memory_id,
                     "procedure_key": procedure_key,
+                    "step_key": f"{procedure_key}:{memory_id}:{step.get('order')}",
                     "order": step.get("order"),
                 })
 

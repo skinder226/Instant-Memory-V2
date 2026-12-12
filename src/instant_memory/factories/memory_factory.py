@@ -3,6 +3,7 @@ from copy import deepcopy
 from uuid import uuid4
 from datetime import datetime, timezone
 
+from ..identity_resolution import assign_typed_identity
 from ..schema import MemorySchema
 
 
@@ -20,9 +21,8 @@ class MemoryFactory:
         cls,
         memories: list[dict[str, Any]],
         user_id: str,
-        speaker: str
+        speaker: str,
     ) -> list[dict[str, Any]]:
-
         if not isinstance(memories, list):
             raise TypeError("memories must be a list.")
 
@@ -31,16 +31,19 @@ class MemoryFactory:
 
         documents = []
 
-        for item in memories:
-            item = deepcopy(item)
+        for original in memories:
+            item = deepcopy(original)
+            # Typed identities are stable across separate observations. The
+            # memory_id below remains unique for each source/provenance record.
+            item = assign_typed_identity(item, user_id=user_id.strip())
 
             item["memory_id"] = str(uuid4())
-            item["user_id"] = user_id
+            item["user_id"] = user_id.strip()
             recorded_at = datetime.now(timezone.utc)
             item["validity"] = {
                 "valid_from": recorded_at,
                 "valid_until": None,
-                "is_current": True
+                "is_current": True,
             }
             source = item.get("source")
             if source is None:
@@ -55,9 +58,6 @@ class MemoryFactory:
 
             memory = cls.create(item)
             memory.validate_for_ingestion()
-
-            documents.append(
-                memory.model_dump(mode="python")
-            )
+            documents.append(memory.model_dump(mode="python"))
 
         return documents

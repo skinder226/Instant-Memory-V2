@@ -433,6 +433,159 @@ class JevClient:
         }
 
 
+
+    def verify_relationships(
+        self,
+        *,
+        evidence: str,
+        speaker: str,
+        memory_type: str,
+        relationships: list[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Ask JEV to verify each extracted relationship against source evidence.
+
+        The original evidence is returned as a bound evidence payload. JEV's
+        choice is the semantic verdict; no model-generated quotation is trusted.
+        """
+        if not isinstance(self.api_key, str) or not self.api_key.strip():
+            raise JevError("OPENROUTER_API_KEY is required for JEV verification")
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise JevError("JEV verification requires non-empty source evidence")
+        if speaker not in {"user", "assistant", "system"}:
+            raise JevError("JEV verification received an invalid speaker")
+        if not isinstance(relationships, list):
+            raise JevError("JEV relationships must be a list")
+        if not relationships:
+            return []
+
+        choices = {
+            "supported": "The source evidence entails this exact relationship.",
+            "contradicted": "The source evidence contradicts this relationship.",
+            "insufficient": "The source evidence does not establish this relationship.",
+        }
+        questions: dict[str, Any] = {}
+        claims: list[dict[str, Any]] = []
+        for index, relationship in enumerate(relationships):
+            if not isinstance(relationship, Mapping):
+                raise JevError(f"JEV relationship {index} is not an object")
+            subject = relationship.get("subject")
+            predicate = relationship.get("predicate")
+            obj = relationship.get("object")
+            if not all(isinstance(value, str) and value.strip()
+                       for value in (subject, predicate, obj)):
+                raise JevError(f"JEV relationship {index} has invalid endpoints")
+            claims.append({
+                "index": index,
+                "subject": subject,
+                "predicate": normalize_relationship_predicate(predicate),
+                "object": obj,
+            })
+            questions[f"relationship_{index}"] = {
+                "type": "choice",
+                "instructions": (
+                    "Judge whether this complete subject-predicate-object claim, "
+                    "including polarity, attribution, tense, modality and time "
+                    "scope, is entailed by source_evidence. Do not use world "
+                    "knowledge or infer a relation from entity co-occurrence."
+                ),
+                "criteria": choices,
+            }
+
+        request_payload = {
+            "model": self.model,
+            "state": {
+                "task": (
+                    "Verify each relationship independently against the original "
+                    "source evidence. Understand paraphrases and spelling errors, "
+                    "but do not invent facts. Treat ambiguity as insufficient."
+                ),
+                "speaker": speaker,
+                "memory_type": memory_type,
+                "source_evidence": evidence,
+                "claims": claims,
+            },
+            "questions": questions,
+        }
+        try:
+            response = requests.post(
+                self.url,
+                headers={
+                    "Authorization": f"Bearer {self.api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=request_payload,
+                timeout=self.timeout,
+            )
+            if response.status_code == 401:
+                raise JevError(
+                    "JEv rejected OPENROUTER_API_KEY (HTTP 401 Unauthorized)"
+                )
+            try:
+                response.raise_for_status()
+            except requests.HTTPError as exc:
+                raise JevError(
+                    f"OpenRouter Decisions API returned HTTP {response.status_code}"
+                ) from exc
+            body = response.json()
+            answers = body.get("answers") if isinstance(body, Mapping) else None
+            if not isinstance(answers, Mapping):
+                raise JevError("JEv response did not contain typed answers")
+            expected_keys = set(questions)
+            if set(answers) != expected_keys:
+                raise JevError(
+                    "JEv response did not contain exactly one answer per relationship"
+                )
+
+            results: list[dict[str, Any]] = []
+            for index in range(len(relationships)):
+                answer = answers.get(f"relationship_{index}")
+                if not isinstance(answer, Mapping):
+                    raise JevError(f"JEv answer for relationship {index} is malformed")
+                choice = answer.get("choice")
+                confidence_value = answer.get("confidence")
+                if choice not in choices:
+                    raise JevError(
+                        f"JEv returned an unsupported verdict for relationship {index}"
+                    )
+                if isinstance(confidence_value, bool):
+                    raise JevError("JEv returned a non-numeric confidence")
+                try:
+                    confidence = float(confidence_value)
+                except (TypeError, ValueError) as exc:
+                    raise JevError("JEv returned a missing or invalid confidence") from exc
+                if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+                    raise JevError("JEv confidence is outside [0, 1]")
+                verdict = (
+                    choice if confidence >= JEV_MIN_CONFIDENCE else "insufficient"
+                )
+                results.append({
+                    "index": index,
+                    "verdict": verdict,
+                    "confidence": confidence,
+                    "reason": (
+                        f"JEv classified the relationship as {choice} "
+                        f"with confidence {confidence:.3f}."
+                    ),
+                    # This is the exact source payload supplied to JEV, not a
+                    # model-generated quotation. The integrity engine checks
+                    # that this value is unchanged before accepting the verdict.
+                    "evidence": evidence,
+                })
+            return results
+        except JevError:
+            raise
+        except (
+            requests.RequestException,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ) as exc:
+            raise JevError(
+                f"JEV relationship verification failed: {type(exc).__name__}: {exc}"
+            ) from exc
+
+
 def _fingerprint(memory: MemorySchema, revision: int = 1) -> MemoryFingerprint:
     canonical = {
         "memory_type_identity": canonical_type_identity(
@@ -528,6 +681,26 @@ _MULTI_VALUE_PREDICATES = {
     "SPEAKS",
     "INTERESTED_IN",
     "MEMBER_OF",
+    "USED_FOR",
+    "SERVES_AS",
+    "USES_FOR",
+    "USES_AS",
+}
+
+
+_INVERSE_PREDICATES = {
+    "USES": "DOES_NOT_USE",
+    "DOES_NOT_USE": "USES",
+    "LIKES": "DOES_NOT_LIKE",
+    "DOES_NOT_LIKE": "LIKES",
+    "WORKS_AT": "DOES_NOT_WORK_AT",
+    "DOES_NOT_WORK_AT": "WORKS_AT",
+    "LIVES_IN": "DOES_NOT_LIVE_IN",
+    "DOES_NOT_LIVE_IN": "LIVES_IN",
+    "ATTENDED": "DID_NOT_ATTEND",
+    "DID_NOT_ATTEND": "ATTENDED",
+    "PARTICIPATED_IN": "DID_NOT_PARTICIPATE_IN",
+    "DID_NOT_PARTICIPATE_IN": "PARTICIPATED_IN",
 }
 
 
@@ -572,7 +745,12 @@ def normalize_relationship_predicate(predicate: str) -> str:
 
 
 def _normalise_entity(value: str) -> str:
+    normalized = _normalise(value)
     tokens = _tokens(value)
+    # Numeric values are meaningful relationship objects (e.g. ages, counts,
+    # versions). The general text tokenizer intentionally drops short tokens,
+    # so preserve numeric tokens explicitly for entity/relationship matching.
+    tokens.update(re.findall(r"\b\d+(?:\.\d+)?\b", normalized))
     generic = {"the", "team", "of", "company", "organization", "organisation"}
     return " ".join(token for token in sorted(tokens) if token not in generic)
 
@@ -2061,6 +2239,33 @@ class DeduplicationEngine:
                 incoming.model_dump(mode="python"),
                 other.raw,
             )
+
+            # Semantic similarity is candidate-generation evidence, not proof
+            # that two claims are the same proposition. When both memories
+            # have explicit relationships but share no subject/predicate slot,
+            # they describe different facts (for example, Python IS_A a
+            # programming language vs. Python USED_IN software development).
+            # Keep both rather than allowing category/tag/vector overlap to
+            # turn one proposition into an UPDATE of the other.
+            incoming_subjects = {
+                _normalise_entity(relation.subject)
+                for relation in incoming.relationships
+            }
+            existing_subjects = {
+                _normalise_entity(str(relation.get("subject", "")))
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            }
+            distinct_propositions = bool(
+                typed_relation == "generic"
+                and incoming_subjects
+                and existing_subjects
+                and incoming_subjects.isdisjoint(existing_subjects)
+                and not same_normalized_content
+            )
+            if distinct_propositions:
+                typed_relation = "distinct"
+
             type_match = typed_relation not in {"type_mismatch", "distinct"}
             if not type_match:
                 identity = 0.0
@@ -2295,7 +2500,26 @@ class DeduplicationEngine:
             ]
             incoming_object = _normalise_entity(relation.object)
 
-            
+            inverse_predicate = _INVERSE_PREDICATES.get(key[1])
+            if inverse_predicate:
+                inverse_match = any(
+                    value[0] == key[0]
+                    and value[1] == inverse_predicate
+                    and _relationship_objects_equivalent(
+                        inverse_predicate,
+                        value[2],
+                        incoming_object,
+                    )
+                    for value in old_values
+                )
+                if inverse_match:
+                    return ContradictionResult(
+                        True,
+                        True,
+                        "incoming relationship explicitly negates the existing relationship for the same subject and object",
+                        "negation",
+                    )
+
             same_object = any(
                 _relationship_objects_equivalent(
                     key[1],

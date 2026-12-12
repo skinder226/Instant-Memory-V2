@@ -999,3 +999,323 @@ def test_real_extraction_save_pipeline_and_outbox_sync(real_stack, monkeypatch):
             user_id,
             document["memory_id"],
         )
+
+
+def test_real_typed_event_and_procedure_reach_mongodb_and_neo4j(real_stack):
+    user_id = real_stack.new_user("typed-graph")
+    event_id = f"evt_{real_stack.run_id}"
+    event_memory_id = f"{real_stack.run_id}_event"
+    procedure_id = f"proc_{real_stack.run_id}"
+    procedure_memory_id = f"{real_stack.run_id}_procedure"
+
+    event = MemorySchema.model_validate({
+        "memory_id": event_memory_id,
+        "user_id": user_id,
+        "memory_type": "episodic",
+        "content": "The user attended a project review in Seattle.",
+        "summary": "The user attended a project review.",
+        "category": "Event",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Seattle", "type": "Location"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "ATTENDED", "object": "Project Review"},
+            {"subject": "Project Review", "predicate": "LOCATED_IN", "object": "Seattle"},
+        ],
+        "timespan": {"start": "2025-03-14", "end": "2025-03-14"},
+        "episodic_details": {
+            "event_id": event_id,
+            "participants": ["User"],
+            "location": "Seattle",
+            "actions": [
+                {"order": 1, "action": "Presented the dashboard", "actor": "User"},
+                {"order": 2, "action": "Agreed to revise the budget", "actor": "User"},
+            ],
+        },
+        "confidence": 0.95,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    })
+    procedure = MemorySchema.model_validate({
+        "memory_id": procedure_memory_id,
+        "user_id": user_id,
+        "memory_type": "procedural",
+        "content": "The user follows the service release procedure.",
+        "summary": "Release the service.",
+        "category": "Procedure",
+        "entities": [],
+        "relationships": [],
+        "procedural_details": {
+            "procedure_id": procedure_id,
+            "name": "Release the service",
+            "purpose": "Deploy a service release",
+            "status": "followed",
+            "version": 1,
+            "steps": [
+                {"order": 1, "action": "Run the test suite"},
+                {"order": 2, "action": "Build the package"},
+                {"order": 3, "action": "Deploy to staging"},
+            ],
+        },
+        "confidence": 0.95,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    })
+
+    event_outcome = real_stack.engine.process(event)
+    procedure_outcome = real_stack.engine.process(procedure)
+    assert event_outcome["status"] == "processed"
+    assert procedure_outcome["status"] == "processed"
+
+    for memory_id in (event_memory_id, procedure_memory_id):
+        stored = real_stack.database.memories.find_one({
+            "user_id": user_id,
+            "memory_id": memory_id,
+        })
+        assert stored is not None
+        _drain_target(real_stack, "pinecone", user_id, memory_id)
+        _drain_target(real_stack, "neo4j", user_id, memory_id)
+
+    stored_event = real_stack.database.memories.find_one({
+        "user_id": user_id,
+        "memory_id": event_memory_id,
+    })
+    stored_procedure = real_stack.database.memories.find_one({
+        "user_id": user_id,
+        "memory_id": procedure_memory_id,
+    })
+    assert stored_event["episodic_details"]["event_id"] == event_id
+    assert stored_procedure["procedural_details"]["procedure_id"] == procedure_id
+
+    with real_stack.neo4j_driver.session() as session:
+        event_graph = session.run(
+            "MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})"
+            "-[:DESCRIBES_EVENT]->(e:Event {user_id: $user_id})"
+            " MATCH (e)-[:HAS_ACTION]->(a:EventAction {user_id: $user_id})"
+            " RETURN e.event_id AS event_id, collect(a.order) AS action_orders",
+            user_id=user_id,
+            memory_id=event_memory_id,
+        ).single()
+        assert event_graph is not None
+        assert event_graph["event_id"] == event_id
+        assert sorted(event_graph["action_orders"]) == [1, 2]
+
+        procedure_graph = session.run(
+            "MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})"
+            "-[:DESCRIBES_PROCEDURE]->(p:Procedure {user_id: $user_id})"
+            " MATCH (p)-[:HAS_STEP]->(s:ProcedureStep {user_id: $user_id})"
+            " RETURN p.procedure_id AS procedure_id, collect(s.order) AS step_orders",
+            user_id=user_id,
+            memory_id=procedure_memory_id,
+        ).single()
+        assert procedure_graph is not None
+        assert procedure_graph["procedure_id"] == procedure_id
+        assert sorted(procedure_graph["step_orders"]) == [1, 2, 3]
+
+
+def test_real_sentence_save_pipeline_preserves_event_conflicts_and_graph_edges(
+    real_stack,
+    monkeypatch,
+):
+    import importlib
+
+    save_module = importlib.import_module("instant_memory.save_mem")
+    user_id = real_stack.new_user("sentence-pipeline")
+    real_stack.engine._jev_disabled = True
+
+    event_sentence = (
+        "The user attended a project review in Seattle on March 14, 2025 "
+        "and presented the dashboard."
+    )
+    cancellation_sentence = (
+        "The user did not attend the project review in Seattle on March 14, "
+        "2025; the review was cancelled."
+    )
+    procedure_sentence = (
+        "The user follows the service release procedure: run the test suite, "
+        "build the package, and deploy to staging."
+    )
+
+    event_memory = {
+        "memory_type": "episodic",
+        "content": event_sentence,
+        "summary": "The user attended a project review.",
+        "category": "Event",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Seattle", "type": "Location"},
+        ],
+        "relationships": [],
+        "timespan": {"start": "2025-03-14", "end": "2025-03-14"},
+        "episodic_details": {
+            "event_id": None,
+            "participants": ["User"],
+            "location": "Seattle",
+            "actions": [
+                {"order": 1, "action": "Presented the dashboard", "actor": "User"},
+            ],
+        },
+        "confidence": 0.95,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    }
+    cancellation_memory = {
+        **event_memory,
+        "content": cancellation_sentence,
+        "summary": "The user did not attend the project review; it was cancelled.",
+        "episodic_details": {
+            "event_id": None,
+            "participants": ["User"],
+            "location": "Seattle",
+            "actions": [
+                {"order": 1, "action": "The review was cancelled", "actor": "User"},
+            ],
+            "outcome": "Cancelled",
+        },
+    }
+    procedure_memory = {
+        "memory_type": "procedural",
+        "content": procedure_sentence,
+        "summary": "Follow the service release procedure.",
+        "category": "Procedure",
+        "entities": [],
+        "relationships": [],
+        "procedural_details": {
+            "procedure_id": None,
+            "name": "Service release",
+            "purpose": "Deploy the service to staging",
+            "status": "followed",
+            "steps": [
+                {"order": 1, "action": "Run the test suite"},
+                {"order": 2, "action": "Build the package"},
+                {"order": 3, "action": "Deploy to staging"},
+            ],
+        },
+        "confidence": 0.95,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    }
+
+    def fake_extract(text, *, speaker):
+        assert speaker == "user"
+        if text == event_sentence:
+            return [deepcopy(event_memory)]
+        if text == cancellation_sentence:
+            return [deepcopy(cancellation_memory)]
+        if text == procedure_sentence:
+            return [deepcopy(procedure_memory)]
+        raise AssertionError("Unexpected integration test input")
+
+    monkeypatch.setattr(save_module, "_start_background_sync", lambda: None)
+    monkeypatch.setattr(save_module, "extract_memories", fake_extract)
+    monkeypatch.setattr(
+        save_module,
+        "save_memory_to_engine",
+        real_stack.engine.process,
+    )
+
+    first_result = save_module.save_memory(user_id, event_sentence)
+    second_result = save_module.save_memory(user_id, cancellation_sentence)
+    procedure_result = save_module.save_memory(user_id, procedure_sentence)
+    assert first_result[0]["status"] == "processed"
+    assert second_result[0]["status"] == "processed"
+    assert procedure_result[0]["status"] == "processed"
+
+    event_versions = list(real_stack.database.memories.find({
+        "user_id": user_id,
+        "memory_type": "episodic",
+    }))
+    assert len(event_versions) == 2
+    event_ids = {
+        item["episodic_details"]["event_id"] for item in event_versions
+    }
+    assert len(event_ids) == 1
+    event_id = next(iter(event_ids))
+    assert event_id.startswith("evt_")
+
+    positive = next(
+        item for item in event_versions
+        if item["content"] == event_sentence
+    )
+    negative = next(
+        item for item in event_versions
+        if item["content"] == cancellation_sentence
+    )
+    assert any(
+        relation["predicate"] == "ATTENDED"
+        for relation in positive["relationships"]
+    )
+    assert any(
+        relation["predicate"] == "DID_NOT_ATTEND"
+        for relation in negative["relationships"]
+    )
+
+    pending_review = real_stack.database.deduplication_reviews.find_one({
+        "user_id": user_id,
+        "status": "pending",
+    })
+    assert pending_review is not None
+    assert pending_review["memory_id"] in {
+        positive["memory_id"], negative["memory_id"]
+    }
+
+    procedure_doc = real_stack.database.memories.find_one({
+        "user_id": user_id,
+        "memory_type": "procedural",
+    })
+    assert procedure_doc is not None
+    procedure_id = procedure_doc["procedural_details"]["procedure_id"]
+    assert procedure_id.startswith("proc_")
+
+    all_documents = [*event_versions, procedure_doc]
+    for document in all_documents:
+        _drain_target(
+            real_stack, "pinecone", user_id, document["memory_id"]
+        )
+        _drain_target(
+            real_stack, "neo4j", user_id, document["memory_id"]
+        )
+
+    with real_stack.neo4j_driver.session() as session:
+        shared_event = session.run(
+            "MATCH (m:Memory {user_id: $user_id})-[:DESCRIBES_EVENT]->"
+            "(e:Event {user_id: $user_id, event_id: $event_id}) "
+            "RETURN count(DISTINCT m.memory_id) AS memory_count",
+            user_id=user_id,
+            event_id=event_id,
+        ).single()
+        assert shared_event["memory_count"] == 2
+
+        expected_edges = session.run(
+            "MATCH (u:Entity {user_id: $user_id, key: 'user'})"
+            "-[:ATTENDED]->(event:Entity {user_id: $user_id, key: 'project review'})"
+            " MATCH (event)-[:LOCATED_IN]->"
+            "(place:Entity {user_id: $user_id, key: 'seattle'}) "
+            "RETURN count(*) AS count",
+            user_id=user_id,
+        ).single()
+        assert expected_edges["count"] == 1
+
+        unsupported_edges = session.run(
+            "MATCH (:Entity {user_id: $user_id, key: 'user'})"
+            "-[r:WORKS_AT]->(:Entity {user_id: $user_id, key: 'seattle'}) "
+            "RETURN count(r) AS count",
+            user_id=user_id,
+        ).single()
+        assert unsupported_edges["count"] == 0
+
+        procedure_graph = session.run(
+            "MATCH (m:Memory {user_id: $user_id, memory_id: $memory_id})"
+            "-[:DESCRIBES_PROCEDURE]->(p:Procedure {user_id: $user_id})"
+            " MATCH (p)-[:HAS_STEP]->(s:ProcedureStep {user_id: $user_id})"
+            " RETURN p.procedure_id AS procedure_id, collect(s.order) AS orders",
+            user_id=user_id,
+            memory_id=procedure_doc["memory_id"],
+        ).single()
+        assert procedure_graph["procedure_id"] == procedure_id
+        assert sorted(procedure_graph["orders"]) == [1, 2, 3]

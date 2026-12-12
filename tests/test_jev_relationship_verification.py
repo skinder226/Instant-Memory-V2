@@ -1,0 +1,400 @@
+import json
+
+import pytest
+import requests
+
+from instant_memory.deduplication_engine import JevClient, JevError
+
+
+class FakeResponse:
+    status_code = 200
+
+    def __init__(self, body):
+        self.body = body
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.body
+
+
+def test_jev_verifies_each_relationship_and_binds_original_evidence(monkeypatch):
+    captured = {}
+
+    def fake_post(url, **kwargs):
+        captured["url"] = url
+        captured["payload"] = kwargs["json"]
+        return FakeResponse({
+            "answers": {
+                "relationship_0": {
+                    "choice": "supported",
+                    "confidence": 0.97,
+                }
+            }
+        })
+
+    monkeypatch.setattr(
+        "instant_memory.deduplication_engine.requests.post",
+        fake_post,
+    )
+    evidence = "I use Docker."
+    result = JevClient("test-key").verify_relationships(
+        evidence=evidence,
+        speaker="user",
+        memory_type="personal",
+        relationships=[{
+            "subject": "User",
+            "predicate": "uses",
+            "object": "Docker",
+        }],
+    )
+
+    assert result == [{
+        "index": 0,
+        "verdict": "supported",
+        "confidence": 0.97,
+        "reason": "JEv classified the relationship as supported with confidence 0.970.",
+        "evidence": evidence,
+    }]
+    assert captured["payload"]["state"]["source_evidence"] == evidence
+    assert "relationship_0" in captured["payload"]["questions"]
+
+
+def test_jev_low_confidence_is_insufficient(monkeypatch):
+    monkeypatch.setattr(
+        "instant_memory.deduplication_engine.requests.post",
+        lambda *_args, **_kwargs: FakeResponse({
+            "answers": {
+                "relationship_0": {
+                    "choice": "supported",
+                    "confidence": 0.51,
+                }
+            }
+        }),
+    )
+
+    result = JevClient("test-key").verify_relationships(
+        evidence="I use Docker.",
+        speaker="user",
+        memory_type="personal",
+        relationships=[{
+            "subject": "User",
+            "predicate": "USES",
+            "object": "Docker",
+        }],
+    )
+    assert result[0]["verdict"] == "insufficient"
+
+
+def test_jev_malformed_response_is_verifier_failure(monkeypatch):
+    monkeypatch.setattr(
+        "instant_memory.deduplication_engine.requests.post",
+        lambda *_args, **_kwargs: FakeResponse({"answers": {}}),
+    )
+
+    with pytest.raises(JevError, match="exactly one answer"):
+        JevClient("test-key").verify_relationships(
+            evidence="I use Docker.",
+            speaker="user",
+            memory_type="personal",
+            relationships=[{
+                "subject": "User",
+                "predicate": "USES",
+                "object": "Docker",
+            }],
+        )
+
+
+def test_jev_timeout_is_verifier_failure(monkeypatch):
+    def timeout(*_args, **_kwargs):
+        raise requests.Timeout("test timeout")
+
+    monkeypatch.setattr(
+        "instant_memory.deduplication_engine.requests.post",
+        timeout,
+    )
+    with pytest.raises(JevError, match="verification failed"):
+        JevClient("test-key").verify_relationships(
+            evidence="I use Docker.",
+            speaker="user",
+            memory_type="personal",
+            relationships=[{
+                "subject": "User",
+                "predicate": "USES",
+                "object": "Docker",
+            }],
+        )
+
+
+def _blocking_result(memory, code):
+    from instant_memory.memory_integrity_engine import IntegrityResult
+
+    return IntegrityResult(
+        memory=memory,
+        issues=[{
+            "code": code,
+            "message": "JEv rejected or could not verify this relationship.",
+            "path": "relationships[0]",
+            "severity": "blocking",
+        }],
+    )
+
+
+def test_extraction_is_corrected_and_reverified(monkeypatch):
+    from instant_memory import save_mem
+    from instant_memory.memory_integrity_engine import IntegrityResult
+
+    memory = {
+        "memory_type": "personal",
+        "content": "The user likes Python.",
+        "entities": [],
+        "relationships": [],
+        "metadata": {},
+    }
+    corrected = {
+        **memory,
+        "content": "The user uses Python.",
+    }
+    calls = {"verify": 0, "correct": 0}
+
+    class FakeEngine:
+        def process(self, candidate, *, speaker, evidence):
+            calls["verify"] += 1
+            assert evidence == "I use Python."
+            if calls["verify"] == 1:
+                return _blocking_result(candidate, "relationship_not_supported_by_evidence")
+            return IntegrityResult(memory=candidate)
+
+    def fake_invoke(_messages):
+        calls["correct"] += 1
+        return type(
+            "Response",
+            (),
+            {"content": json.dumps(corrected)},
+        )()
+
+    monkeypatch.setattr(save_mem, "_integrity_engine", FakeEngine())
+    monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
+    monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
+
+    result = save_mem._validate_memory_with_corrections(
+        memory,
+        user_id="test-user",
+        speaker="user",
+        original_input="I use Python.",
+    )
+
+    assert calls == {"verify": 2, "correct": 1}
+    assert result.memory["content"] == "The user uses Python."
+    assert result.memory["source"]["evidence"] == "I use Python."
+    assert result.memory["metadata"]["integrity_correction_attempts"] == 1
+
+
+def test_jev_failure_does_not_trigger_groq_correction(monkeypatch):
+    from instant_memory import save_mem
+
+    memory = {
+        "memory_type": "personal",
+        "content": "The user likes Python.",
+        "entities": [],
+        "relationships": [],
+        "metadata": {},
+    }
+    calls = {"correct": 0}
+
+    class FakeEngine:
+        def process(self, candidate, *, speaker, evidence):
+            return _blocking_result(
+                candidate, "relationship_verification_unavailable"
+            )
+
+    def forbidden_correction(_messages):
+        calls["correct"] += 1
+        raise AssertionError("Groq must not be called after a JEV failure")
+
+    monkeypatch.setattr(save_mem, "_integrity_engine", FakeEngine())
+    monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
+    monkeypatch.setattr(save_mem.Extractor, "invoke", forbidden_correction)
+
+    with pytest.raises(save_mem.RelationshipVerificationUnavailable):
+        save_mem._validate_memory_with_corrections(
+            memory,
+            user_id="test-user",
+            speaker="user",
+            original_input="I use Python.",
+        )
+    assert calls["correct"] == 0
+
+
+def test_correction_loop_stops_after_two_attempts(monkeypatch):
+    from instant_memory import save_mem
+
+    memory = {
+        "memory_type": "personal",
+        "content": "The user likes Python.",
+        "entities": [],
+        "relationships": [],
+        "metadata": {},
+    }
+    calls = {"verify": 0, "correct": 0}
+
+    class FakeEngine:
+        def process(self, candidate, *, speaker, evidence):
+            calls["verify"] += 1
+            return _blocking_result(
+                candidate, "relationship_not_supported_by_evidence"
+            )
+
+    def fake_invoke(_messages):
+        calls["correct"] += 1
+        return type("Response", (), {"content": json.dumps(memory)})()
+
+    monkeypatch.setattr(save_mem, "_integrity_engine", FakeEngine())
+    monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
+    monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
+
+    with pytest.raises(ValueError, match="after 2 Groq correction attempts"):
+        save_mem._validate_memory_with_corrections(
+            memory,
+            user_id="test-user",
+            speaker="user",
+            original_input="I use Python.",
+        )
+
+    assert calls == {"verify": 3, "correct": 2}
+
+
+def _integrity_memory():
+    return {
+        "memory_type": "personal",
+        "content": "The user uses Docker.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Docker", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "USES",
+            "object": "Docker",
+        }],
+        "metadata": {},
+    }
+
+
+def test_integrity_engine_accepts_jev_verdict_bound_to_exact_source():
+    from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
+
+    def verifier(evidence, _speaker, _memory_type, _relationships):
+        return [{
+            "index": 0,
+            "verdict": "supported",
+            "evidence": evidence,
+            "reason": "JEV supports this claim.",
+        }]
+
+    result = MemoryIntegrityEngine(
+        relationship_verifier=verifier
+    ).process(
+        _integrity_memory(),
+        speaker="user",
+        evidence="I use Docker.",
+    )
+
+    assert not result.has_blocking_issues
+    assert not any(
+        issue["code"] == "relationship_verification_unavailable"
+        for issue in result.issues
+    )
+
+
+def test_malformed_verifier_output_is_unavailable_not_extraction_rejection():
+    from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
+
+    def malformed_verifier(_evidence, _speaker, _memory_type, _relationships):
+        return [{
+            "index": 7,
+            "verdict": "supported",
+            "evidence": "I use Docker.",
+        }]
+
+    result = MemoryIntegrityEngine(
+        relationship_verifier=malformed_verifier
+    ).process(
+        _integrity_memory(),
+        speaker="user",
+        evidence="I use Docker.",
+    )
+
+    assert result.has_blocking_issues
+    assert any(
+        issue["code"] == "relationship_verification_unavailable"
+        for issue in result.issues
+    )
+    assert not any(
+        issue["code"] == "relationship_not_supported_by_evidence"
+        for issue in result.issues
+    )
+
+
+def test_jev_missing_api_key_is_a_verifier_failure():
+    with pytest.raises(JevError, match="OPENROUTER_API_KEY"):
+        JevClient("").verify_relationships(
+            evidence="I use Docker.",
+            speaker="user",
+            memory_type="personal",
+            relationships=[{
+                "subject": "User",
+                "predicate": "USES",
+                "object": "Docker",
+            }],
+        )
+
+
+def test_correction_cannot_bypass_jev_by_dropping_rejected_relationship(monkeypatch):
+    from instant_memory import save_mem
+
+    memory = {
+        "memory_type": "personal",
+        "content": "The user likes Python.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "LIKES",
+            "object": "Python",
+        }],
+        "metadata": {},
+    }
+    corrected = {
+        **memory,
+        "relationships": [],
+    }
+    calls = {"verify": 0, "correct": 0}
+
+    class FakeEngine:
+        def process(self, candidate, *, speaker, evidence):
+            calls["verify"] += 1
+            return _blocking_result(
+                candidate, "relationship_not_supported_by_evidence"
+            )
+
+    def fake_invoke(_messages):
+        calls["correct"] += 1
+        return type("Response", (), {"content": json.dumps(corrected)})()
+
+    monkeypatch.setattr(save_mem, "_integrity_engine", FakeEngine())
+    monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
+    monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
+
+    with pytest.raises(ValueError, match="changed the memory type or relationship count"):
+        save_mem._validate_memory_with_corrections(
+            memory,
+            user_id="test-user",
+            speaker="user",
+            original_input="I like Python.",
+        )
+
+    assert calls == {"verify": 1, "correct": 1}

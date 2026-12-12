@@ -73,6 +73,30 @@ def test_graph_projection_preserves_current_lifecycle_fields():
     assert "m.typed_details_json = $typed_details_json" in Q_UPSERT_MEMORY
 
 
+def test_user_is_projected_as_an_entity_relationship_not_an_ownership_node():
+    params = OutboxWorker._graph_params({
+        "user_id": "owner-123",
+        "memory_id": "employment-memory",
+        "memory_type": "personal",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Google", "type": "Organization"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "WORKS_AT",
+            "object": "Google",
+        }],
+    })
+
+    assert {item["key"] for item in params["entities"]} == {"user", "google"}
+    assert params["relationships"] == [{
+        "subject_key": "user",
+        "object_key": "google",
+        "predicate": "WORKS_AT",
+    }]
+
+
 def test_graph_upsert_is_guarded_against_stale_memory_revisions():
     class _Result:
         def single(self):
@@ -124,7 +148,7 @@ def test_episodic_graph_projection_preserves_ordered_actions_and_participants():
     })
 
     assert params["typed"]["kind"] == "episodic"
-    assert params["typed"]["event_key"] == "meeting-1:event-memory"
+    assert params["typed"]["event_key"] == "meeting-1"
     assert [action["order"] for action in params["typed"]["actions"]] == [1, 2]
     assert params["typed"]["participants"] == ["user"]
     assert json.loads(params["typed_details_json"])["episodic_details"][
@@ -153,7 +177,7 @@ def test_procedural_graph_projection_has_ordered_step_structure():
     })
 
     assert params["typed"]["kind"] == "procedural"
-    assert params["typed"]["procedure_key"] == "release:procedure-memory"
+    assert params["typed"]["procedure_key"] == "release"
     assert [step["order"] for step in params["typed"]["steps"]] == [1, 2]
 
 
@@ -248,3 +272,43 @@ def test_graph_upsert_writes_ordered_procedure_steps_and_next_edges():
     assert Q_LINK_PROCEDURE in transaction.queries
     assert transaction.queries.count(Q_LINK_PROCEDURE_STEP) == 2
     assert transaction.queries.count(Q_LINK_NEXT_PROCEDURE_STEP) == 1
+
+
+def test_same_event_and_procedure_ids_share_parent_graph_keys():
+    event_base = {
+        "user_id": "test-user",
+        "memory_type": "episodic",
+        "timespan": {"start": "2025-03-14", "end": "2025-03-14"},
+        "episodic_details": {
+            "event_id": "meeting-1",
+            "participants": ["User"],
+            "actions": [{"order": 1, "action": "Attended"}],
+        },
+        "entities": [{"name": "User", "type": "Person"}],
+        "relationships": [],
+    }
+    event_a = OutboxWorker._graph_params({**event_base, "memory_id": "event-a"})
+    event_b = OutboxWorker._graph_params({**event_base, "memory_id": "event-b"})
+    assert event_a["typed"]["event_key"] == event_b["typed"]["event_key"] == "meeting-1"
+
+    procedure_base = {
+        "user_id": "test-user",
+        "memory_type": "procedural",
+        "procedural_details": {
+            "procedure_id": "release",
+            "name": "Release",
+            "purpose": "Deploy a release",
+            "steps": [{"order": 1, "action": "Build"}],
+        },
+        "entities": [],
+        "relationships": [],
+    }
+    procedure_a = OutboxWorker._graph_params({**procedure_base, "memory_id": "procedure-a"})
+    procedure_b = OutboxWorker._graph_params({**procedure_base, "memory_id": "procedure-b"})
+    assert procedure_a["typed"]["procedure_key"] == procedure_b["typed"]["procedure_key"] == "release"
+
+
+def test_typed_graph_step_nodes_keep_memory_version_provenance():
+    assert "memory_id: $memory_id, order: $order" in Q_LINK_EVENT_ACTION
+    assert "memory_id: $memory_id, order: $order" in Q_LINK_PROCEDURE_STEP
+    assert "memory_id: $memory_id, order: $previous_order" in Q_LINK_NEXT_PROCEDURE_STEP

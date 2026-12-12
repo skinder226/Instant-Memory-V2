@@ -12,9 +12,13 @@ After installing the project, the console script starts the same workflow:
 uv run instant-memory
 ```
 
-Extracted memories are validated and saved independently. A failed item is
-returned with its original payload and error, while later valid items continue
-through the batch. The service-level batch API also returns a `failed` list:
+Independent extracted memories are validated and saved independently. Claims
+sharing an application-resolved event/procedure identity, or explicit
+related-memory references, are prevalidated as one dependency group: if one
+member is invalid, the entire connected group is withheld before persistence.
+Independent groups continue. A database failure after writes begin is still
+reported per memory; cross-memory atomic persistence is not claimed. The
+service-level batch API also returns a `failed` list:
 
 ```python
 from instant_memory.memory_service import save_memories
@@ -125,8 +129,11 @@ user; MongoDB remains authoritative.
 ## Episodic, semantic, and procedural memories
 
 The extractor emits structured details for episodic events, semantic
-assertions, and procedures in addition to the shared memory fields. New
-extracted memories are validated before saving: events retain ordered actions
+assertions, and procedures in addition to the shared memory fields. The
+evidence-driven MemoryIntegrityEngine checks relationship endpoints, source
+support, negation, orphan entities, and type-specific invariants across all
+six memory types. It only repairs structures when the original input supports
+the repair. New extracted memories are validated before saving: events retain ordered actions
 and participants, semantic assertions retain their epistemic status and
 supporting evidence, and procedures retain ordered steps, conditions, and
 branches. Exact user input is stored as source evidence; the recording time,
@@ -134,14 +141,19 @@ user-mentioned event/fact time, and application-managed validity remain
 separate fields.
 
 Deduplication is conservative across these types. Different memory types do
-not update one another. Events and procedures are compared by explicit identity
-when available; missing or conflicting identity/structure is kept separate
-or queued for review rather than silently merged. Compatible event details are
+not update one another. The application generates deterministic, user-scoped
+event IDs from an event label plus a date; when no date exists, it requires a
+location and multiple participants. It generates procedure IDs from the
+normalized procedure name and purpose. Events without strong anchors remain
+unlinked rather than being guessed. Same-event conflicts are retained as
+separate source records and queued for review. Compatible event details are
 merged in order, and procedure updates keep the previous typed version in
-`metadata.memory_type_history`. Legacy documents without typed details remain
-readable. MongoDB remains authoritative; Pinecone receives serialized typed
-details, while Neo4j projects events, ordered event actions, procedures, and
-ordered procedure steps into user-scoped graph nodes.
+`metadata.memory_type_history`. Neo4j shares the parent event/procedure node
+across observations, while event actions and procedure steps remain scoped to
+their source memory so conflicting versions retain provenance. Legacy documents
+without typed details remain readable. MongoDB remains authoritative; Pinecone
+receives serialized typed details, while Neo4j projects typed events and
+procedures into user-scoped graph nodes.
 
 The outbox stores one row per user/memory with independent Pinecone and Neo4j
 states. Workers claim target work with an expiring lease, a claim token, and a
