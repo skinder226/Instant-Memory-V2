@@ -149,6 +149,7 @@ class MemoryIntegrityEngine:
         "WORKS_AT": (r"\bwork(?:s|ed|ing)?\s+at\b", r"\bemployed\s+by\b"),
         "LIVES_IN": (r"\blive(?:s|d)?\s+in\b", r"\bbased\s+in\b"),
         "USES": (r"\buse(?:s|d|ing)?\b",),
+        "USES_AT": (r"\buse(?:s|d|ing)?\b",),
         "USES_FOR": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bfor\b",),
         "USES_AS": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bas\b",),
         "DEPENDS_ON": (
