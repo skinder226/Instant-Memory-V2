@@ -670,6 +670,93 @@ def _preserve_explicit_user_usage_qualifier(
     return result
 
 
+def _resolve_explicit_there_context(
+    memories: list[Any],
+    user_input: str,
+    *,
+    speaker: str,
+) -> list[Any]:
+    """Resolve 'there' to an explicitly stated employer in the same sentence.
+
+    This adds a contextual relationship to the personal usage memory. It does
+    not create a depends_on entry: a workplace context is not a dependency.
+    """
+    if speaker != "user":
+        return memories
+
+    match = re.search(
+        r"\\b(?:i|the user)\\s+(?:work|works|worked|am working|was working)\\s+at\\s+"
+        r"(?P<context>[A-Z][\\w&.' -]{1,60}?)"
+        r"(?=\\s+(?:and|,)\\s+(?:i|the user)\\b)"
+        r"\\s+(?:and|,)\\s+(?:i|the user)\\s+"
+        r"(?:(?:also|currently)\\s+)*(?:use|uses|used|am using)\\s+"
+        r"(?P<resource>[A-Z][\\w.+#-]{0,50}?)\\s+"
+        r"(?:there|at that (?:company|organization|workplace))\\b",
+        user_input,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return memories
+
+    context = match.group("context").strip(" .,!?:;")
+    resource = match.group("resource").strip(" .,!?:;")
+    if not context or not resource:
+        return memories
+
+    selected = None
+    for index, memory in enumerate(memories):
+        if not isinstance(memory, dict) or memory.get("memory_type") != "personal":
+            continue
+        content = str(memory.get("content", ""))
+        if (
+            _normalise_entity(resource) in _normalise_entity(content)
+            and re.search(r"\\buse(?:s|d|ing)?\\b", content, re.IGNORECASE)
+        ):
+            selected = index
+            break
+    if selected is None:
+        return memories
+
+    normalized = deepcopy(memories[selected])
+    entities = normalized.get("entities")
+    if not isinstance(entities, list):
+        entities = []
+    entity_by_name = {
+        _normalise_entity(str(item.get("name", ""))): item
+        for item in entities if isinstance(item, dict)
+    }
+    for name, entity_type in (("User", "Person"), (context, "Organization")):
+        key = _normalise_entity(name)
+        if key not in entity_by_name:
+            entity = {"name": name, "type": entity_type}
+            entities.append(entity)
+            entity_by_name[key] = entity
+    normalized["entities"] = entities
+    context_name = entity_by_name[_normalise_entity(context)]["name"]
+
+    relationships = normalized.get("relationships")
+    if not isinstance(relationships, list):
+        relationships = []
+    contextual_edge = {
+        "subject": "User",
+        "predicate": "USES_AT",
+        "object": context_name,
+    }
+    if not any(
+        isinstance(edge, dict)
+        and _normalise_entity(str(edge.get("subject", ""))) == "user"
+        and normalize_relationship_predicate(str(edge.get("predicate", ""))) == "USES_AT"
+        and _normalise_entity(str(edge.get("object", ""))) == _normalise_entity(context_name)
+        for edge in relationships
+    ):
+        relationships.append(contextual_edge)
+    normalized["relationships"] = relationships
+
+    result = list(memories)
+    result[selected] = normalized
+    return result
+
+
 def extract_memories(
     user_input: str,
     *,
@@ -725,6 +812,11 @@ def extract_memories(
     if not isinstance(parsed, list):
         raise ValueError("Memory extractor must return a JSON array.")
     parsed = _preserve_explicit_user_usage_qualifier(
+        parsed,
+        user_input,
+        speaker=speaker,
+    )
+    parsed = _resolve_explicit_there_context(
         parsed,
         user_input,
         speaker=speaker,
