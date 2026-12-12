@@ -148,6 +148,113 @@ def test_extraction_rejects_invalid_json(monkeypatch):
         extract_memories("I like Python.")
 
 
+def test_extraction_keeps_first_person_usage_and_purpose_in_one_memory(monkeypatch):
+    personal = {
+        **extracted("The user uses Python.", category="Tool Usage"),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "Technology"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "Python"},
+        ],
+        "metadata": {},
+    }
+    generalized_semantic = {
+        **extracted(
+            "Python is used for backend development.",
+            category="Technology Purpose",
+        ),
+        "memory_type": "semantic",
+        "entities": [
+            {"name": "Python", "type": "Technology"},
+            {"name": "Backend Development", "type": "Concept"},
+        ],
+        "relationships": [
+            {
+                "subject": "Python",
+                "predicate": "USED_FOR",
+                "object": "Backend Development",
+            },
+        ],
+        "semantic_details": {
+            "assertion_status": "explicit",
+            "supporting_evidence": [],
+            "related_memory_ids": [],
+        },
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(
+                content=json.dumps([personal, generalized_semantic])
+            )
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I use Python for backend development.")
+
+    assert len(result) == 1
+    saved = result[0]
+    assert saved["memory_type"] == "personal"
+    assert saved["content"] == "The user uses Python for backend development."
+    assert saved["relationships"] == [
+        {"subject": "User", "predicate": "USES", "object": "Python"},
+        {
+            "subject": "User",
+            "predicate": "USES_FOR",
+            "object": "Backend Development",
+        },
+    ]
+    assert saved["semantic_details"] is None
+
+
+@pytest.mark.parametrize(
+    ("resource", "purpose"),
+    [
+        ("Docker", "containerization"),
+        ("React", "frontend development"),
+        ("MongoDB", "data storage"),
+    ],
+)
+def test_extraction_usage_qualifier_normalization_is_resource_agnostic(
+    monkeypatch,
+    resource,
+    purpose,
+):
+    personal = {
+        **extracted(f"The user uses {resource}.", category="Tool Usage"),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": resource, "type": "Technology"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": resource},
+        ],
+        "metadata": {},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories(f"I use {resource} for {purpose}.")
+
+    assert len(result) == 1
+    assert result[0]["content"] == (
+        f"The user uses {resource} for {purpose}."
+    )
+    assert {
+        "subject": "User",
+        "predicate": "USES_FOR",
+        "object": purpose,
+    } in result[0]["relationships"]
+
+
 def test_extraction_rejects_non_array_json(monkeypatch):
     class FakeExtractor:
         @staticmethod
