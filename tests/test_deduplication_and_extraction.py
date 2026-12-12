@@ -1248,3 +1248,64 @@ def test_uncertain_similar_fact_is_sent_to_review():
 
     assert decision.operation == "review"
     assert decision.target_memory_id == "old"
+
+def test_extraction_resolves_there_to_explicit_workplace_context(monkeypatch):
+    personal = {
+        **extracted("The user uses C++ at Google.", category="Technology Usage"),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+            {"name": "Google", "type": "Organization"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+        ],
+        "metadata": {"depends_on": {}},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I work at Google and I use C++ there.")
+
+    assert len(result) == 1
+    assert {
+        "subject": "User",
+        "predicate": "USES",
+        "object": "C++",
+    } in result[0]["relationships"]
+    assert {
+        "subject": "User",
+        "predicate": "USES_AT",
+        "object": "Google",
+    } in result[0]["relationships"]
+    assert result[0]["metadata"]["depends_on"] == {}
+
+
+def test_there_context_is_not_guessed_when_no_explicit_workplace_anchor(monkeypatch):
+    personal = {
+        **extracted("The user uses C++ there.", category="Technology Usage"),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+        ],
+        "metadata": {"depends_on": {}},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I use C++ there.")
+
+    assert result[0]["relationships"] == personal["relationships"]
