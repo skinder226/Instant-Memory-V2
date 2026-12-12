@@ -240,4 +240,4 @@ def test_shared_employment_relation_does_not_make_extra_fact_a_duplicate():
     })
 
     decision = decide_age(incoming, existing)
-    assert decision.operation not in {"duplicate", "no_op"}, repr(decision)
+    assert decision.operation == "new", repr(decision)
