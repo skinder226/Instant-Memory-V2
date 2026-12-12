@@ -708,7 +708,7 @@ def extract_memories(
         raw_content, ensure_ascii=False, indent=2, default=str
     )
     logger.info(
-        "RAW GROQ EXTRACTION RESPONSE (before any post-processing):\\n%s",
+        "RAW GROQ EXTRACTION RESPONSE (before any post-processing):\n%s",
         raw_text,
     )
     text = str(raw_content).strip()
@@ -719,7 +719,7 @@ def extract_memories(
 
     parsed = json.loads(text)
     logger.info(
-        "RAW GROQ EXTRACTED MEMORIES (parsed JSON; before normalization, integrity, or deduplication):\\n%s",
+        "RAW GROQ EXTRACTED MEMORIES (parsed JSON; before normalization, integrity, or deduplication):\n%s",
         json.dumps(parsed, ensure_ascii=False, indent=2, default=str),
     )
     if not isinstance(parsed, list):
