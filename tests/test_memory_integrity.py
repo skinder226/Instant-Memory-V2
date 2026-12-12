@@ -557,3 +557,148 @@ def test_semantic_verifier_retries_malformed_json_response(monkeypatch):
 
     assert calls["count"] == 2
     assert result[0]["verdict"] == "supported"
+
+
+
+@pytest.mark.parametrize(
+    ("resource", "purpose"),
+    [
+        ("Python", "backend development"),
+        ("Docker", "containerization"),
+        ("React", "frontend development"),
+        ("MongoDB", "data storage"),
+    ],
+)
+def test_active_first_person_usage_cannot_be_rewritten_as_resource_world_fact(
+    resource,
+    purpose,
+):
+    evidence = f"I use {resource} for {purpose}."
+    result = _engine().process(
+        {
+            "memory_type": "semantic",
+            "content": f"{resource} is used for {purpose}.",
+            "entities": [
+                {"name": resource, "type": "Technology"},
+                {"name": purpose.title(), "type": "Concept"},
+            ],
+            "relationships": [{
+                "subject": resource,
+                "predicate": "USED_FOR",
+                "object": purpose.title(),
+            }],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [evidence],
+                "related_memory_ids": [],
+            },
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert result.has_blocking_issues
+    assert any(
+        issue["code"] == "relationship_subject_not_source_actor"
+        for issue in result.issues
+    )
+
+
+def test_user_usage_purpose_relations_keep_user_as_subject():
+    evidence = "I use Python for backend development."
+    result = _engine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user uses Python for backend development.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Python", "type": "Technology"},
+                {"name": "Backend Development", "type": "Concept"},
+            ],
+            "relationships": [
+                {"subject": "User", "predicate": "USES", "object": "Python"},
+                {
+                    "subject": "User",
+                    "predicate": "USES_FOR",
+                    "object": "Backend Development",
+                },
+            ],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues, result.issues
+
+
+def test_passive_resource_purpose_claim_keeps_resource_as_subject():
+    evidence = "Python is used for backend development."
+    result = _engine().process(
+        {
+            "memory_type": "semantic",
+            "content": evidence,
+            "entities": [
+                {"name": "Python", "type": "Technology"},
+                {"name": "Backend Development", "type": "Concept"},
+            ],
+            "relationships": [{
+                "subject": "Python",
+                "predicate": "USED_FOR",
+                "object": "Backend Development",
+            }],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [evidence],
+                "related_memory_ids": [],
+            },
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues, result.issues
+
+
+def test_subject_attribution_guard_applies_even_when_jev_says_supported():
+    evidence = "I use Docker for containerization."
+
+    def verifier(_evidence, _speaker, _memory_type, relationships):
+        return [{
+            "index": 0,
+            "verdict": "supported",
+            "evidence_quote": evidence,
+            "reason": "The full statement mentions both concepts.",
+        } for _ in relationships]
+
+    result = MemoryIntegrityEngine(relationship_verifier=verifier).process(
+        {
+            "memory_type": "semantic",
+            "content": "Docker is used for containerization.",
+            "entities": [
+                {"name": "Docker", "type": "Technology"},
+                {"name": "Containerization", "type": "Concept"},
+            ],
+            "relationships": [{
+                "subject": "Docker",
+                "predicate": "USED_FOR",
+                "object": "Containerization",
+            }],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [evidence],
+                "related_memory_ids": [],
+            },
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert result.has_blocking_issues
+    assert any(
+        issue["code"] == "relationship_subject_not_source_actor"
+        for issue in result.issues
+    )
