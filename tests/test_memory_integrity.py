@@ -721,15 +721,10 @@ def test_depends_on_keeps_non_user_direction(evidence, mapping):
     )
     result = _engine().process(
         {
-            "memory_type": "semantic",
+            "memory_type": "personal",
             "content": evidence,
             "entities": entities,
             "relationships": [],
-            "semantic_details": {
-                "assertion_status": "explicit",
-                "supporting_evidence": [evidence],
-                "related_memory_ids": [],
-            },
             "metadata": {"depends_on": mapping},
         },
         speaker="user", evidence=evidence,
@@ -743,18 +738,13 @@ def test_depends_on_rejects_reversed_mapping():
     evidence = "Backend Development depends on Python."
     result = _engine().process(
         {
-            "memory_type": "semantic",
+            "memory_type": "personal",
             "content": evidence,
             "entities": [
                 {"name": "Backend Development", "type": "Concept"},
                 {"name": "Python", "type": "Technology"},
             ],
             "relationships": [],
-            "semantic_details": {
-                "assertion_status": "explicit",
-                "supporting_evidence": [evidence],
-                "related_memory_ids": [],
-            },
             "metadata": {"depends_on": {"Python": "Backend Development"}},
         },
         speaker="user", evidence=evidence,
@@ -766,15 +756,10 @@ def test_depends_on_rejects_reversed_mapping():
 def test_depends_on_requires_both_entities():
     result = _engine().process(
         {
-            "memory_type": "semantic",
+            "memory_type": "personal",
             "content": "Backend Development depends on Python.",
             "entities": [{"name": "Backend Development", "type": "Concept"}],
             "relationships": [],
-            "semantic_details": {
-                "assertion_status": "explicit",
-                "supporting_evidence": [],
-                "related_memory_ids": [],
-            },
             "metadata": {"depends_on": {"Backend Development": "Python"}},
         },
         speaker="user", evidence="Backend Development depends on Python.",
