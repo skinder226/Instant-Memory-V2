@@ -278,24 +278,37 @@ class MemoryIntegrityEngine:
         repairs: list[dict[str, Any]],
     ) -> None:
         memory_type = document.get("memory_type")
-        # The original input may contain several independent facts. Applying
-        # every source-level rule to every extracted memory contaminates one
-        # memory with relationships belonging to another. Scope deterministic
-        # repairs to this memory's own extracted content.
+        # The original input is the evidence source, but deterministic repairs
+        # must also be explicitly represented in THIS extracted memory. Requiring
+        # the same rule pattern in both prevents facts from sibling memories
+        # leaking across a multi-fact source sentence.
         memory_content = document.get("content")
-        rule_evidence = memory_content if isinstance(memory_content, str) else ""
-        if not rule_evidence:
+        memory_content = memory_content if isinstance(memory_content, str) else ""
+        if not evidence or not memory_content:
             return
         for rule in self._USER_RULES:
             if memory_type not in rule.memory_types or speaker != "user":
                 continue
             match = next(
-                (re.search(pattern, rule_evidence, flags=re.IGNORECASE) for pattern in rule.patterns
-                 if re.search(pattern, rule_evidence, flags=re.IGNORECASE)),
+                (
+                    re.search(pattern, evidence, flags=re.IGNORECASE)
+                    for pattern in rule.patterns
+                    if re.search(pattern, evidence, flags=re.IGNORECASE)
+                    and re.search(pattern, memory_content, flags=re.IGNORECASE)
+                ),
                 None,
             )
             if match is None:
                 continue
+            # Use the memory-local match for the captured value so the repair
+            # cannot import an entity/value from another clause.
+            match = next(
+                re.search(pattern, memory_content, flags=re.IGNORECASE)
+                for pattern in rule.patterns
+                if re.search(pattern, evidence, flags=re.IGNORECASE)
+                and re.search(pattern, memory_content, flags=re.IGNORECASE)
+            )
+            rule_evidence = evidence
             value = match.group("value").strip().strip(" .,!?:;")
             if not value:
                 continue
@@ -368,7 +381,7 @@ class MemoryIntegrityEngine:
         if memory_type == "semantic":
             match = re.search(
                 r"\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\s+[A-Z][A-Za-z0-9_.+#-]*)*)\s+is\s+(?:a|an)\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
-                rule_evidence,
+                evidence,
                 re.IGNORECASE,
             )
             if match:
@@ -402,7 +415,7 @@ class MemoryIntegrityEngine:
         if memory_type == "semantic":
             negative_match = re.search(
                 r"\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\s+[A-Z][A-Za-z0-9_.+#-]*)*)\s+(?:is not|isn't)\s+(?:a|an)\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
-                rule_evidence,
+                evidence,
                 re.IGNORECASE,
             )
             if negative_match:
@@ -439,7 +452,7 @@ class MemoryIntegrityEngine:
             details = details if isinstance(details, dict) else {}
             event_match = re.search(
                 r"\b((?:[A-Za-z][\w'-]*\s+){0,3}(?:project\s+review|design\s+review|code\s+review|meeting|review|appointment|interview|conference|workshop|presentation|deployment|release|launch|incident|call|session))\b",
-                rule_evidence,
+                evidence,
                 re.IGNORECASE,
             )
             if event_match:
