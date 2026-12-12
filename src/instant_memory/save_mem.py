@@ -702,13 +702,26 @@ def extract_memories(
             {"role": "user", "content": user_input},
         ]
     )
-    text = str(getattr(response, "content", response)).strip()
+    # Capture provider output before parsing, cleanup, integrity repair, or deduplication.
+    raw_content = getattr(response, "content", response)
+    raw_text = raw_content if isinstance(raw_content, str) else json.dumps(
+        raw_content, ensure_ascii=False, indent=2, default=str
+    )
+    logger.info(
+        "RAW GROQ EXTRACTION RESPONSE (before any post-processing):\\n%s",
+        raw_text,
+    )
+    text = str(raw_content).strip()
 
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
 
     parsed = json.loads(text)
+    logger.info(
+        "RAW GROQ EXTRACTED MEMORIES (parsed JSON; before normalization, integrity, or deduplication):\\n%s",
+        json.dumps(parsed, ensure_ascii=False, indent=2, default=str),
+    )
     if not isinstance(parsed, list):
         raise ValueError("Memory extractor must return a JSON array.")
     parsed = _preserve_explicit_user_usage_qualifier(
