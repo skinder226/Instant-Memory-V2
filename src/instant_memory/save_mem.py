@@ -265,7 +265,7 @@ def _validate_memory_with_corrections(
             int(match.group(1))
             for issue in unsupported
             if isinstance(issue.get("path"), str)
-            and (match := re.fullmatch(r"relationships\\[(\\d+)\\]", issue["path"]))
+            and (match := re.fullmatch(r"relationships\[(\d+)\]", issue["path"]))
         }
         if not unsupported_indexes:
             raise ValueError(
