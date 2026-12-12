@@ -18,6 +18,7 @@ import select
 import sys
 import threading
 import time
+import traceback
 from copy import deepcopy
 from typing import Any
 from .memory_integrity_engine import MemoryIntegrityEngine
@@ -43,6 +44,8 @@ from .memory_service import (
 from .prompt import MEMORY_EXTRACTION_PROMPT
 from .memory_type_utils import canonical_type_identity
 from .deduplication_engine import (
+    JevClient,
+    JevError,
     REVIEW_ANSWER_TIMEOUT,
     _is_explicit_correction,
     _normalise,
@@ -57,11 +60,179 @@ _background_stop = threading.Event()
 _background_thread: threading.Thread | None = None
 _background_lock = threading.Lock()
 logger = logging.getLogger(__name__)
-_integrity_engine = MemoryIntegrityEngine(
-    relationship_verifier=(
-        verify_relationship_evidence if os.getenv("GROQ_API_KEY") else None
+def _verify_relationships_with_jev(
+    evidence: str,
+    speaker: str,
+    memory_type: str,
+    relationships: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Use the configured JEV Decisions model for semantic relationship checks."""
+    timeout = float(os.getenv("JEV_TIMEOUT_SECONDS", "60"))
+    client = JevClient(
+        os.getenv("OPENROUTER_API_KEY", ""),
+        url=os.getenv(
+            "JEV_API_URL", JevClient.DEFAULT_URL
+        ),
+        model=os.getenv("JEV_MODEL", JevClient.DEFAULT_MODEL),
+        timeout=timeout,
     )
+    return client.verify_relationships(
+        evidence=evidence,
+        speaker=speaker,
+        memory_type=memory_type,
+        relationships=relationships,
+    )
+
+
+_integrity_engine = MemoryIntegrityEngine(
+    relationship_verifier=_verify_relationships_with_jev
 )
+
+
+class RelationshipVerificationUnavailable(RuntimeError):
+    """Raised when JEV cannot provide a trustworthy verification result."""
+
+
+def _correct_extracted_memory(
+    *,
+    original_input: str,
+    rejected_memory: dict[str, Any],
+    verifier_feedback: list[dict[str, Any]],
+    correction_attempt: int,
+) -> dict[str, Any]:
+    """Ask Groq to correct one rejected extraction using the original evidence."""
+    messages = [
+        (
+            "system",
+            "You correct one extracted memory for an evidence-grounded memory "
+            "system. The original user input is the only source of truth. Fix "
+            "only the specific unsupported or contradicted claims identified in "
+            "the verifier feedback. Do not add facts, infer missing details, or "
+            "change unrelated fields. Preserve the memory type and all supported "
+            "details. Return exactly one complete memory JSON object and no "
+            "markdown or explanation.",
+        ),
+        (
+            "human",
+            json.dumps(
+                {
+                    "original_user_input": original_input,
+                    "rejected_extraction": rejected_memory,
+                    "jev_feedback": verifier_feedback,
+                    "correction_attempt": correction_attempt,
+                    "maximum_correction_attempts": 2,
+                },
+                ensure_ascii=False,
+                default=str,
+            ),
+        ),
+    ]
+    response = Extractor.invoke(messages)
+    content = response.content if hasattr(response, "content") else response
+    if isinstance(content, list):
+        content = "".join(
+            item.get("text", "") if isinstance(item, dict) else str(item)
+            for item in content
+        )
+    if not isinstance(content, str):
+        raise ValueError("Groq correction returned a non-text response.")
+    cleaned = re.sub(
+        r"^\s*\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$",
+        "",
+        content.strip(),
+        flags=re.IGNORECASE,
+    )
+    start = cleaned.find("{")
+    if start < 0:
+        raise ValueError("Groq correction did not return a JSON object.")
+    corrected, _ = json.JSONDecoder().raw_decode(cleaned[start:])
+    if not isinstance(corrected, dict):
+        raise ValueError("Groq correction must return exactly one memory object.")
+    return corrected
+
+
+def _validate_memory_with_corrections(
+    memory: dict[str, Any],
+    *,
+    user_id: str,
+    speaker: str,
+    original_input: str,
+):
+    """Validate once, correct at most twice, and re-run JEV after each correction."""
+    candidate = deepcopy(memory)
+    for correction_attempt in range(3):
+        candidate = assign_typed_identity(candidate, user_id=user_id)
+        integrity_result = _integrity_engine.process(
+            candidate,
+            speaker=speaker,
+            evidence=original_input,
+        )
+        blocking = [
+            issue for issue in integrity_result.issues
+            if issue.get("severity") == "blocking"
+        ]
+        if not blocking:
+            metadata = integrity_result.memory.setdefault("metadata", {})
+            if isinstance(metadata, dict):
+                metadata["integrity_correction_attempts"] = correction_attempt
+            return integrity_result
+
+        if any(
+            issue.get("code") == "relationship_verification_unavailable"
+            for issue in blocking
+        ):
+            details = "; ".join(
+                issue.get("message", "JEV verification unavailable")
+                for issue in blocking
+                if issue.get("code") == "relationship_verification_unavailable"
+            )
+            raise RelationshipVerificationUnavailable(details)
+
+        unsupported = [
+            issue for issue in blocking
+            if issue.get("code") == "relationship_not_supported_by_evidence"
+        ]
+        if len(unsupported) != len(blocking):
+            details = "; ".join(
+                f"{issue.get('code')}: {issue.get('message')}"
+                for issue in blocking
+            )
+            raise ValueError(f"Memory integrity validation failed: {details}")
+
+        if correction_attempt >= 2:
+            details = "; ".join(
+                issue.get("message", "Relationship was not verified")
+                for issue in unsupported
+            )
+            raise ValueError(
+                "Memory rejected after 2 Groq correction attempts; "
+                f"JEV still did not verify the extraction: {details}"
+            )
+
+        candidate = _correct_extracted_memory(
+            original_input=original_input,
+            rejected_memory=candidate,
+            verifier_feedback=unsupported,
+            correction_attempt=correction_attempt + 1,
+        )
+        if not isinstance(candidate.get("source"), dict):
+            candidate["source"] = {}
+        candidate["source"]["evidence"] = original_input
+        candidate["source"]["speaker"] = speaker
+        candidate["source"].setdefault("source_type", "conversation")
+
+    raise RuntimeError("Unreachable integrity correction state.")
+
+
+def _safe_exception_traceback(exc: Exception) -> str:
+    rendered = "".join(
+        traceback.format_exception(type(exc), exc, exc.__traceback__)
+    )
+    for secret_name in ("OPENROUTER_API_KEY", "GROQ_API_KEY"):
+        secret = os.getenv(secret_name)
+        if secret:
+            rendered = rendered.replace(secret, "[REDACTED]")
+    return rendered
 
 def _is_windows_console() -> bool:
     return os.name == "nt"
@@ -441,15 +612,14 @@ def _save_extracted_memories(
                 if isinstance(metadata, dict):
                     metadata["explicit_correction"] = True
 
-            # Assign deterministic event/procedure identity before validation so
-            # related extracted claims can be validated as one dependency group.
-            memory = assign_typed_identity(memory, user_id=user_id.strip())
-
-            # Run memory integrity checks and evidence-backed repairs.
-            integrity_result = _integrity_engine.process(
+            # Run deterministic integrity checks and JEV relationship
+            # verification. Groq correction is permitted only for explicit
+            # contradicted/insufficient JEV verdicts, never for JEV failures.
+            integrity_result = _validate_memory_with_corrections(
                 memory,
+                user_id=user_id.strip(),
                 speaker=speaker,
-                evidence=user_input,
+                original_input=user_input,
             )
 
             # Reject memories with blocking integrity problems.
@@ -479,6 +649,10 @@ def _save_extracted_memories(
 
             prepared.append((raw_memory, document, None))
         except Exception as exc:
+            logger.exception(
+                "Memory preparation failed for user_id=%s; stage=integrity_or_schema",
+                user_id.strip(),
+            )
             prepared.append((raw_memory, None, exc))
 
     # Claims that describe the same identified event/procedure, or explicitly
@@ -585,17 +759,22 @@ def _save_extracted_memories(
             if not quiet:
                 print(f"[bold red]Validation details: {error_details}[/bold red]")
 
+            failure_traceback = _safe_exception_traceback(validation_error)
             outcomes.append({
                 "status": "failed",
                 "memory": raw_memory,
                 "error": repr(validation_error),
+                "stage": "integrity_or_schema",
+                "traceback": failure_traceback,
             })
 
-            print(f"[yellow]Raw extracted memory: {raw_memory}[/yellow]")
             if not quiet:
+                print(f"[yellow]Raw extracted memory: {raw_memory}[/yellow]")
+                print("[bold red]Full failure traceback:[/bold red]")
+                print(failure_traceback)
                 print(
-                    "[bold red]Invalid extracted memory; failure details "
-                    "are available in the returned result.[/bold red]"
+                    "[bold red]Memory rejected; it was not sent to storage."
+                    "[/bold red]"
                 )
             continue
         if document is None:
