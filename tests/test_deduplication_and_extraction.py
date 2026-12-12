@@ -210,14 +210,6 @@ def test_extraction_keeps_first_person_usage_and_purpose_in_one_memory(monkeypat
     assert saved["semantic_details"] is None
 
 
-@pytest.mark.parametrize(
-    ("resource", "purpose"),
-    [
-        ("Docker", "containerization"),
-        ("React", "frontend development"),
-        ("MongoDB", "data storage"),
-    ],
-)
 def test_extraction_preserves_usage_role_without_generalizing_the_resource(monkeypatch):
     personal = {
         **extracted("The user uses MongoDB.", category="Tool Usage"),
@@ -252,6 +244,14 @@ def test_extraction_preserves_usage_role_without_generalizing_the_resource(monke
     } in result[0]["relationships"]
 
 
+@pytest.mark.parametrize(
+    ("resource", "purpose"),
+    [
+        ("Docker", "containerization"),
+        ("React", "frontend development"),
+        ("MongoDB", "data storage"),
+    ],
+)
 def test_extraction_usage_qualifier_normalization_is_resource_agnostic(
     monkeypatch,
     resource,
