@@ -169,7 +169,8 @@ NAMING AND PREDICATES:
 - Use canonical predicates in UPPER_SNAKE_CASE. For employment, always use
   exactly "WORKS_AT" (past or present; the timespan carries the period).
   Other canonical names include "HAS_NAME", "HAS_AGE", "LIVES_IN",
-  "LOCATED_IN", "USES", "USED_FOR", and "SERVES_AS". Use the most precise
+  "LOCATED_IN", "USES", "USES_FOR", "USES_AS", "USED_FOR", and
+  "SERVES_AS". Use the most precise
   predicate that expresses the stated relationship; do not invent a new
   spelling for the same meaning.
 - ATTRIBUTION AND PURPOSE (CRITICAL):
