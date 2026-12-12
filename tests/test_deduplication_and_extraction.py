@@ -218,6 +218,40 @@ def test_extraction_keeps_first_person_usage_and_purpose_in_one_memory(monkeypat
         ("MongoDB", "data storage"),
     ],
 )
+def test_extraction_preserves_usage_role_without_generalizing_the_resource(monkeypatch):
+    personal = {
+        **extracted("The user uses MongoDB.", category="Tool Usage"),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "MongoDB", "type": "Database"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "MongoDB"},
+        ],
+        "metadata": {},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I use MongoDB as my primary database.")
+
+    assert len(result) == 1
+    assert result[0]["memory_type"] == "personal"
+    assert result[0]["content"] == (
+        "The user uses MongoDB as their primary database."
+    )
+    assert {
+        "subject": "User",
+        "predicate": "USES_AS",
+        "object": "primary database",
+    } in result[0]["relationships"]
+
+
 def test_extraction_usage_qualifier_normalization_is_resource_agnostic(
     monkeypatch,
     resource,
