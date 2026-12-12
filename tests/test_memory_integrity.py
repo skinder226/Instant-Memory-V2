@@ -704,3 +704,93 @@ def test_subject_attribution_guard_applies_even_when_jev_says_supported():
         issue["code"] == "relationship_subject_not_source_actor"
         for issue in result.issues
     )
+
+
+@pytest.mark.parametrize(
+    ("evidence", "mapping"),
+    [
+        ("C++ depends on Google.", {"C++": "Google"}),
+        ("Backend Development depends on Python.", {"Backend Development": "Python"}),
+        ("Backend Development relies on Python.", {"Backend Development": "Python"}),
+    ],
+)
+def test_depends_on_keeps_non_user_direction(evidence, mapping):
+    entities = (
+        [{"name": key, "type": "Concept"} for key in mapping]
+        + [{"name": value, "type": "Technology"} for value in mapping.values()]
+    )
+    result = _engine().process(
+        {
+            "memory_type": "semantic",
+            "content": evidence,
+            "entities": entities,
+            "relationships": [],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [evidence],
+                "related_memory_ids": [],
+            },
+            "metadata": {"depends_on": mapping},
+        },
+        speaker="user", evidence=evidence,
+    )
+    assert not result.has_blocking_issues, result.issues
+    assert result.memory["metadata"]["depends_on"] == mapping
+    assert result.memory["relationships"] == []
+
+
+def test_depends_on_rejects_reversed_mapping():
+    evidence = "Backend Development depends on Python."
+    result = _engine().process(
+        {
+            "memory_type": "semantic",
+            "content": evidence,
+            "entities": [
+                {"name": "Backend Development", "type": "Concept"},
+                {"name": "Python", "type": "Technology"},
+            ],
+            "relationships": [],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [evidence],
+                "related_memory_ids": [],
+            },
+            "metadata": {"depends_on": {"Python": "Backend Development"}},
+        },
+        speaker="user", evidence=evidence,
+    )
+    assert result.has_blocking_issues
+    assert any(i["code"] == "dependency_not_supported_by_evidence" for i in result.issues)
+
+
+def test_depends_on_requires_both_entities():
+    result = _engine().process(
+        {
+            "memory_type": "semantic",
+            "content": "Backend Development depends on Python.",
+            "entities": [{"name": "Backend Development", "type": "Concept"}],
+            "relationships": [],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [],
+                "related_memory_ids": [],
+            },
+            "metadata": {"depends_on": {"Backend Development": "Python"}},
+        },
+        speaker="user", evidence="Backend Development depends on Python.",
+    )
+    assert result.has_blocking_issues
+    assert any(i["code"] == "dependency_entity_missing" for i in result.issues)
+
+
+def test_depends_on_must_be_a_mapping():
+    result = _engine().process(
+        {
+            "memory_type": "personal", "content": "I use Python.",
+            "entities": [{"name": "Python", "type": "Technology"}],
+            "relationships": [], "metadata": {"depends_on": ["Python"]},
+        },
+        speaker="user", evidence="I use Python.",
+    )
+    assert result.has_blocking_issues
+    assert any(i["code"] == "dependency_map_invalid" for i in result.issues)
