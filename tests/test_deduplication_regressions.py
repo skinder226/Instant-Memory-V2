@@ -168,3 +168,28 @@ def test_assistant_age_is_not_used_as_user_age():
         evidence="The user is 19 years old.",
     )
     assert result.memory["relationships"] == []
+
+def test_age_evidence_does_not_leak_into_sibling_employment_memory():
+    result = MemoryIntegrityEngine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user works at Google.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Google", "type": "Organization"},
+            ],
+            "relationships": [{
+                "subject": "User",
+                "predicate": "WORKS_AT",
+                "object": "Google",
+            }],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence="My age is 19 and I work at Google.",
+    )
+
+    assert not any(
+        relation.get("predicate") == "HAS_AGE"
+        for relation in result.memory["relationships"]
+    )
