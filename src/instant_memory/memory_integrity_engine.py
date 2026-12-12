@@ -149,6 +149,10 @@ class MemoryIntegrityEngine:
         "WORKS_AT": (r"\bwork(?:s|ed|ing)?\s+at\b", r"\bemployed\s+by\b"),
         "LIVES_IN": (r"\blive(?:s|d)?\s+in\b", r"\bbased\s+in\b"),
         "USES": (r"\buse(?:s|d|ing)?\b",),
+        "USES_FOR": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bfor\b",),
+        "USES_AS": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bas\b",),
+        "USED_FOR": (r"\b(?:is\s+)?used\s+for\b",),
+        "SERVES_AS": (r"\bserves?\s+as\b",),
         "LIKES": (r"\b(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\b",),
         "IS_A": (r"\bis\s+(?:a|an)\b", r"\bare\s+(?:a|an)\b"),
         "IS_NOT_A": (r"\b(?:is not|isn't)\s+(?:a|an)\b",),
@@ -582,6 +586,44 @@ class MemoryIntegrityEngine:
                     return True
         return False
 
+    def _subject_is_clause_actor(
+        self,
+        subject: str,
+        evidence: str,
+        cues: tuple[str, ...],
+        speaker: str,
+    ) -> bool:
+        """Require the relationship subject to occupy the source clause's actor position.
+
+        Entity co-occurrence is insufficient: in "I use Python for backend
+        development", Python is the object of USES, not the actor of USED_FOR.
+        Passive wording such as "Python is used for backend development"
+        still places Python before the predicate and remains valid.
+        """
+        if not subject or not evidence:
+            return False
+
+        subject_norm = self._norm(subject)
+        actor_aliases = {
+            "user": (r"\bi\b", r"\bme\b", r"\bmy\b", r"\bmyself\b", r"\bthe user\b"),
+            "assistant": (r"\bi\b", r"\bme\b", r"\bmy\b", r"\bmyself\b", r"\bthe assistant\b"),
+        }
+        aliases = actor_aliases.get(subject_norm, ())
+        for clause_match in re.finditer(r"[^.!?;]+", evidence):
+            clause = clause_match.group(0)
+            for cue in cues:
+                for cue_match in re.finditer(cue, clause, re.IGNORECASE):
+                    left = clause[:cue_match.start()]
+                    if subject_norm in {"user", "the user"} and speaker == "user":
+                        if any(re.search(alias, left, re.IGNORECASE) for alias in aliases):
+                            return True
+                    elif subject_norm in {"assistant", "the assistant"} and speaker == "assistant":
+                        if any(re.search(alias, left, re.IGNORECASE) for alias in aliases):
+                            return True
+                    elif self._mentioned(subject, left):
+                        return True
+        return False
+
     def _check_relationship_evidence(
         self,
         relationships: list[Any],
@@ -594,6 +636,29 @@ class MemoryIntegrityEngine:
         memory_type: str = "",
     ) -> None:
         original_polarity = metadata.get("polarity")
+
+        # Enforce grammatical attribution deterministically BEFORE asking JEV.
+        # A model verdict must never turn an object in an active-voice sentence
+        # into the subject/actor of a new general-purpose claim.
+        for index, relation in enumerate(relationships):
+            if not isinstance(relation, dict) or not evidence:
+                continue
+            predicate = normalize_relationship_predicate(
+                str(relation.get("predicate", ""))
+            )
+            cues = self._PREDICATE_CUES.get(predicate)
+            if cues is None:
+                continue
+            subject = str(relation.get("subject", "")).strip()
+            if not self._subject_is_clause_actor(
+                subject, evidence, cues, speaker
+            ):
+                issues.append(self._issue(
+                    "relationship_subject_not_source_actor",
+                    f"Relationship subject {subject!r} is mentioned in the source but is not expressed as the actor/subject of the matching predicate. Preserve the source's grammatical attribution.",
+                    f"relationships[{index}].subject",
+                    "blocking",
+                ))
         if self._relationship_verifier is not None and evidence and relationships:
             try:
                 verifier_input = [item for item in relationships if isinstance(item, dict)]
