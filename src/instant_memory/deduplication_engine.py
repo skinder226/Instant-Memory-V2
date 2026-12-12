@@ -683,6 +683,8 @@ _MULTI_VALUE_PREDICATES = {
     "MEMBER_OF",
     "USED_FOR",
     "SERVES_AS",
+    "USES_FOR",
+    "USES_AS",
 }
 
 
