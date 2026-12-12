@@ -290,8 +290,8 @@ class MemoryIntegrityEngine:
             if memory_type not in rule.memory_types or speaker != "user":
                 continue
             match = next(
-                (re.search(pattern, rule_rule_evidence, flags=re.IGNORECASE) for pattern in rule.patterns
-                 if re.search(pattern, rule_rule_evidence, flags=re.IGNORECASE)),
+                (re.search(pattern, rule_evidence, flags=re.IGNORECASE) for pattern in rule.patterns
+                 if re.search(pattern, rule_evidence, flags=re.IGNORECASE)),
                 None,
             )
             if match is None:
@@ -375,8 +375,8 @@ class MemoryIntegrityEngine:
                 subject = match.group("subject").strip()
                 obj = match.group("object").strip()
                 if subject and obj:
-                    self._ensure_entity(entities, subject, "Concept", repairs, evidence)
-                    self._ensure_entity(entities, obj, "Concept", repairs, evidence)
+                    self._ensure_entity(entities, subject, "Concept", repairs, rule_evidence)
+                    self._ensure_entity(entities, obj, "Concept", repairs, rule_evidence)
                     subject_entity = self._find_entity(entities, subject)
                     object_entity = self._find_entity(entities, obj)
                     expected = {
@@ -408,8 +408,8 @@ class MemoryIntegrityEngine:
             if negative_match:
                 subject = negative_match.group("subject").strip()
                 obj = negative_match.group("object").strip()
-                self._ensure_entity(entities, subject, "Concept", repairs, evidence)
-                self._ensure_entity(entities, obj, "Concept", repairs, evidence)
+                self._ensure_entity(entities, subject, "Concept", repairs, rule_evidence)
+                self._ensure_entity(entities, obj, "Concept", repairs, rule_evidence)
                 subject_entity = self._find_entity(entities, subject)
                 object_entity = self._find_entity(entities, obj)
                 expected = {
@@ -466,8 +466,8 @@ class MemoryIntegrityEngine:
                         if re.search(r"\b(attend(?:ed)?|went to|joined)\b", rule_evidence, re.IGNORECASE)
                         else "PARTICIPATED_IN"
                     )
-                    self._ensure_entity(entities, "User", "Person", repairs, evidence)
-                    self._ensure_entity(entities, event_name, "Event", repairs, evidence)
+                    self._ensure_entity(entities, "User", "Person", repairs, rule_evidence)
+                    self._ensure_entity(entities, event_name, "Event", repairs, rule_evidence)
                     expected = {"subject": "User", "predicate": predicate, "object": event_name}
                     if not any(
                         isinstance(rel, dict)
@@ -484,9 +484,9 @@ class MemoryIntegrityEngine:
                         ))
 
                 location = details.get("location")
-                if isinstance(location, str) and location.strip() and self._mentioned(location, evidence):
-                    self._ensure_entity(entities, event_name, "Event", repairs, evidence)
-                    self._ensure_entity(entities, location, "Location", repairs, evidence)
+                if isinstance(location, str) and location.strip() and self._mentioned(location, rule_evidence):
+                    self._ensure_entity(entities, event_name, "Event", repairs, rule_evidence)
+                    self._ensure_entity(entities, location, "Location", repairs, rule_evidence)
                     expected = {"subject": event_name, "predicate": "LOCATED_IN", "object": location}
                     if not any(
                         isinstance(rel, dict)
