@@ -810,3 +810,31 @@ def test_source_level_user_rule_does_not_leak_into_an_unrelated_memory():
         "predicate": "WORKS_AT",
         "object": "Google",
     }]
+
+def test_uses_at_relationship_is_supported_by_resolved_there_context():
+    evidence = "I work at Google and I use C++ there."
+    result = _engine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user uses C++ at Google.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "C++", "type": "ProgrammingLanguage"},
+                {"name": "Google", "type": "Organization"},
+            ],
+            "relationships": [
+                {"subject": "User", "predicate": "USES", "object": "C++"},
+                {"subject": "User", "predicate": "USES_AT", "object": "Google"},
+            ],
+            "metadata": {"depends_on": {}},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues, result.issues
+    assert {
+        "subject": "User",
+        "predicate": "USES_AT",
+        "object": "Google",
+    } in result.memory["relationships"]
