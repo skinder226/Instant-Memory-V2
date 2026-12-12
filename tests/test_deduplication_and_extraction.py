@@ -76,6 +76,7 @@ def extracted(content: str, *, category: str = "Personal"):
 
 
 def test_extraction_parses_json_array(monkeypatch, caplog):
+    caplog.set_level("INFO")
     payload = [extracted("The user likes Python.")]
     system_prompts = []
 
