@@ -525,8 +525,8 @@ def _preserve_explicit_user_usage_qualifier(
         return memories
 
     match = re.search(
-        r"\\b(?:i|the user)\\s+(?:currently\\s+)?use(?:s|d|ing)?\\s+"
-        r"(?P<resource>.+?)\\s+(?P<qualifier>for|as)\\s+"
+        r"\b(?:i|the user)\s+(?:currently\s+)?use(?:s|d|ing)?\s+"
+        r"(?P<resource>.+?)\s+(?P<qualifier>for|as)\s+"
         r"(?P<purpose>[^.!?;]+)",
         user_input,
         re.IGNORECASE,
@@ -534,13 +534,13 @@ def _preserve_explicit_user_usage_qualifier(
     if match is None:
         return memories
 
-    resource = match.group("resource").strip(" \\t,")
-    purpose = match.group("purpose").strip(" \\t,")
+    resource = match.group("resource").strip(" \t,")
+    purpose = match.group("purpose").strip(" \t,")
     qualifier = match.group("qualifier").casefold()
     if (
         not resource or not purpose
-        or re.search(r"\\band\\b", resource, re.IGNORECASE)
-        or re.search(r"\\b(?:and|but|however)\\b", purpose, re.IGNORECASE)
+        or re.search(r"\band\b", resource, re.IGNORECASE)
+        or re.search(r"\b(?:and|but|however)\b", purpose, re.IGNORECASE)
     ):
         return memories
 
