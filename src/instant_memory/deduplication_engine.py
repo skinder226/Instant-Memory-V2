@@ -2147,25 +2147,48 @@ class DeduplicationEngine:
             )
 
             
-            employment_identity_match = any(
-                self._canonical_predicate(incoming_relation.predicate)
-                == "employment"
-                and self._canonical_predicate(
-                    str(existing_relation.get("predicate", ""))
-                ) == "employment"
-                and _normalise_entity(incoming_relation.subject)
-                == _normalise_entity(
-                    str(existing_relation.get("subject", ""))
-                )
-                and _relationship_objects_equivalent(
-                    "employment",
-                    incoming_relation.object,
-                    str(existing_relation.get("object", "")),
-                )
-                for incoming_relation in incoming.relationships
-                for existing_relation in other.raw.get("relationships", [])
-                if isinstance(existing_relation, Mapping)
+            # Treat paraphrased employment predicates and minor organization
+            # spelling differences as the same fact, but require a one-to-one
+            # match for the complete relationship set. A shared employment
+            # edge must never hide an additional assertion in the incoming fact.
+            existing_relationship_rows = [
+                relation
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            ]
+            employment_identity_match = (
+                len(incoming.relationships) == len(existing_relationship_rows)
+                and bool(incoming.relationships)
             )
+            if employment_identity_match:
+                unmatched_existing = list(existing_relationship_rows)
+                for incoming_relation in incoming.relationships:
+                    match_index = next(
+                        (
+                            index
+                            for index, existing_relation in enumerate(unmatched_existing)
+                            if self._canonical_predicate(
+                                incoming_relation.predicate
+                            ) == "employment"
+                            and self._canonical_predicate(
+                                str(existing_relation.get("predicate", ""))
+                            ) == "employment"
+                            and _normalise_entity(incoming_relation.subject)
+                            == _normalise_entity(
+                                str(existing_relation.get("subject", ""))
+                            )
+                            and _relationship_objects_equivalent(
+                                "employment",
+                                incoming_relation.object,
+                                str(existing_relation.get("object", "")),
+                            )
+                        ),
+                        None,
+                    )
+                    if match_index is None:
+                        employment_identity_match = False
+                        break
+                    unmatched_existing.pop(match_index)
 
             identity_match = (
                 fingerprint_match
