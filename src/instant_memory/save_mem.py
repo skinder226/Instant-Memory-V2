@@ -508,6 +508,137 @@ def deduplicate_extracted_memories(
     return unique
 
 
+def _preserve_explicit_user_usage_qualifier(
+    memories: list[Any],
+    user_input: str,
+    *,
+    speaker: str,
+) -> list[Any]:
+    """Keep a first-person resource-use purpose attached to the user.
+
+    This is deliberately resource-agnostic: it handles any named tool,
+    technology, database, library, framework, or resource. It prevents a
+    model from splitting "I use X for Y" into "the user uses X" plus the
+    unsupported general-world claim "X is used for Y".
+    """
+    if speaker != "user":
+        return memories
+
+    match = re.search(
+        r"\\b(?:i|the user)\\s+(?:currently\\s+)?use(?:s|d|ing)?\\s+"
+        r"(?P<resource>.+?)\\s+(?P<qualifier>for|as)\\s+"
+        r"(?P<purpose>[^.!?;]+)",
+        user_input,
+        re.IGNORECASE,
+    )
+    if match is None:
+        return memories
+
+    resource = match.group("resource").strip(" \\t,")
+    purpose = match.group("purpose").strip(" \\t,")
+    qualifier = match.group("qualifier").casefold()
+    if (
+        not resource or not purpose
+        or re.search(r"\\band\\b", resource, re.IGNORECASE)
+        or re.search(r"\\b(?:and|but|however)\\b", purpose, re.IGNORECASE)
+    ):
+        return memories
+
+    expected_predicate = "USES_FOR" if qualifier == "for" else "USES_AS"
+    expected_content = (
+        f"The user uses {resource} for {purpose}."
+        if qualifier == "for"
+        else f"The user uses {resource} as {purpose}."
+    )
+
+    def has_relation(memory: dict[str, Any], subject: str, predicate: str, obj: str) -> bool:
+        return any(
+            isinstance(relation, dict)
+            and _normalise_entity(str(relation.get("subject", ""))) == _normalise_entity(subject)
+            and normalize_relationship_predicate(str(relation.get("predicate", ""))) == predicate
+            and _normalise_entity(str(relation.get("object", ""))) == _normalise_entity(obj)
+            for relation in memory.get("relationships", [])
+        )
+
+    selected_index = None
+    for index, memory in enumerate(memories):
+        if not isinstance(memory, dict):
+            continue
+        if has_relation(memory, "User", "USES", resource):
+            selected_index = index
+            break
+
+    if selected_index is None:
+        for index, memory in enumerate(memories):
+            if not isinstance(memory, dict):
+                continue
+            if (
+                has_relation(memory, resource, "USED_FOR" if qualifier == "for" else "SERVES_AS", purpose)
+                and len(memory.get("relationships") or []) == 1
+            ):
+                selected_index = index
+                break
+
+    if selected_index is None:
+        return memories
+
+    normalized = deepcopy(memories[selected_index])
+    normalized["memory_type"] = "personal"
+    normalized["content"] = expected_content
+    normalized["summary"] = expected_content.rstrip(".")
+    normalized["category"] = normalized.get("category") or "Tool Usage"
+    normalized["relationships"] = [
+        {"subject": "User", "predicate": "USES", "object": resource},
+        {"subject": "User", "predicate": expected_predicate, "object": purpose},
+    ]
+
+    entities = normalized.get("entities")
+    if not isinstance(entities, list):
+        entities = []
+    entity_by_name = {
+        _normalise_entity(str(entity.get("name", ""))): entity
+        for entity in entities if isinstance(entity, dict)
+    }
+    for name, entity_type in (
+        ("User", "Person"),
+        (resource, "Technology"),
+        (purpose, "Concept"),
+    ):
+        key = _normalise_entity(name)
+        if key not in entity_by_name:
+            entity = {"name": name, "type": entity_type}
+            entities.append(entity)
+            entity_by_name[key] = entity
+    normalized["entities"] = entities
+
+    normalized["episodic_details"] = None
+    normalized["semantic_details"] = None
+    normalized["procedural_details"] = None
+    metadata = normalized.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
+    metadata["fact_key"] = None
+    normalized["metadata"] = metadata
+
+    result = []
+    for index, memory in enumerate(memories):
+        if index == selected_index:
+            result.append(normalized)
+            continue
+        if not isinstance(memory, dict):
+            result.append(memory)
+            continue
+        generalized_predicate = "USED_FOR" if qualifier == "for" else "SERVES_AS"
+        if (
+            memory.get("memory_type") == "semantic"
+            and has_relation(memory, resource, generalized_predicate, purpose)
+            and len(memory.get("relationships") or []) == 1
+        ):
+            continue
+        result.append(memory)
+    return result
+
+
 def extract_memories(
     user_input: str,
     *,
@@ -549,6 +680,11 @@ def extract_memories(
     parsed = json.loads(text)
     if not isinstance(parsed, list):
         raise ValueError("Memory extractor must return a JSON array.")
+    parsed = _preserve_explicit_user_usage_qualifier(
+        parsed,
+        user_input,
+        speaker=speaker,
+    )
     return deduplicate_extracted_memories(parsed)
 
 
