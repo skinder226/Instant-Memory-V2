@@ -55,6 +55,13 @@ from .deduplication_engine import (
 
 load_dotenv()
 
+# Make retry warnings and stage timings visible when running the terminal
+# entry point. Existing application logging configuration is not overridden.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+
 _background_stop = threading.Event()
 _background_thread: threading.Thread | None = None
 _background_lock = threading.Lock()
@@ -75,12 +82,29 @@ def _verify_relationships_with_jev(
         model=os.getenv("JEV_MODEL", JevClient.DEFAULT_MODEL),
         timeout=timeout,
     )
-    return client.verify_relationships(
-        evidence=evidence,
-        speaker=speaker,
-        memory_type=memory_type,
-        relationships=relationships,
+    started = time.monotonic()
+    logger.info(
+        "JEV verification started: memory_type=%s relationships=%d timeout=%.1fs",
+        memory_type, len(relationships), timeout,
     )
+    try:
+        result = client.verify_relationships(
+            evidence=evidence,
+            speaker=speaker,
+            memory_type=memory_type,
+            relationships=relationships,
+        )
+    except Exception:
+        logger.exception(
+            "JEV verification failed after %.2fs (memory_type=%s).",
+            time.monotonic() - started, memory_type,
+        )
+        raise
+    logger.info(
+        "JEV verification completed: memory_type=%s relationships=%d ms=%d",
+        memory_type, len(relationships), int((time.monotonic() - started) * 1000),
+    )
+    return result
 
 
 _integrity_engine = MemoryIntegrityEngine(
@@ -627,11 +651,22 @@ def _save_extracted_memories(
             # Run deterministic integrity checks and JEV relationship
             # verification. Groq correction is permitted only for explicit
             # contradicted/insufficient JEV verdicts, never for JEV failures.
+            validation_started = time.monotonic()
+            logger.info(
+                "Integrity validation started: memory_type=%s relationships=%d",
+                memory.get("memory_type"),
+                len(memory.get("relationships") or []),
+            )
             integrity_result = _validate_memory_with_corrections(
                 memory,
                 user_id=user_id.strip(),
                 speaker=speaker,
                 original_input=user_input,
+            )
+            logger.info(
+                "Integrity validation completed: memory_type=%s ms=%d",
+                memory.get("memory_type"),
+                int((time.monotonic() - validation_started) * 1000),
             )
 
             # Reject memories with blocking integrity problems.
@@ -792,7 +827,17 @@ def _save_extracted_memories(
         if document is None:
             raise RuntimeError("Prepared memory has neither a document nor an error.")
         try:
+            persistence_started = time.monotonic()
+            logger.info(
+                "Persistence/deduplication started: memory_id=%s",
+                document.get("memory_id"),
+            )
             outcome = save_memory_to_engine(document)
+            logger.info(
+                "Persistence/deduplication completed: memory_id=%s ms=%d",
+                document.get("memory_id"),
+                int((time.monotonic() - persistence_started) * 1000),
+            )
             outcomes.append(outcome)
             if not quiet:
                 result = outcome.get("result") or {}
@@ -860,7 +905,13 @@ def save_memory(
 
     _start_background_sync()
 
+    extraction_started = time.monotonic()
+    logger.info("Extraction started: speaker=%s input_chars=%d", speaker, len(user_input))
     extracted = extract_memories(user_input, speaker=speaker)
+    logger.info(
+        "Extraction completed: memories=%d ms=%d",
+        len(extracted), int((time.monotonic() - extraction_started) * 1000),
+    )
     if not extracted:
         print("[yellow]No useful memories were extracted.[/yellow]")
         return []
@@ -1004,14 +1055,10 @@ def _prompt_due_reviews(user_id: str) -> None:
         except (EOFError, KeyboardInterrupt):
             return
         except Exception as exc:
-            logger.error(
-                "Unable to resolve review (%s).",
-                type(exc).__name__,
-            )
-            print(
-                "[bold red]Unable to resolve this review; it remains pending."
-                "[/bold red]"
-            )
+            logger.exception("Unable to resolve review; it remains pending.")
+            print("[bold red]Review action failed. Full error details:[/bold red]")
+            print(_safe_exception_traceback(exc))
+            print("[yellow]The review remains pending.[/yellow]")
             return
 
 
@@ -1070,14 +1117,10 @@ def run_terminal(user_id: str | None = None) -> None:
         try:
             save_memory(user_id=user_id, user_input=user_input)
         except Exception as exc:
-            logger.error(
-                "Unable to process terminal input (%s).",
-                type(exc).__name__,
-            )
-            print(
-                "[bold red]Unable to process this input; please retry."
-                "[/bold red]"
-            )
+            logger.exception("Terminal input processing failed.")
+            print("[bold red]Input processing failed. Full error details:[/bold red]")
+            print(_safe_exception_traceback(exc))
+            print("[yellow]This input was not confirmed as saved. You can retry it.[/yellow]")
 
 
 if __name__ == "__main__":
