@@ -405,3 +405,38 @@ def test_reindex_all_reconciles_active_and_archived_memories_by_user():
         "user-1",
         "user-1",
     ]
+
+def test_graph_params_materialize_relationships_and_dependency_metadata():
+    memory = {
+        "user_id": "user-1",
+        "memory_id": "memory-1",
+        "memory_type": "personal",
+        "content": "The user uses C++ at Google; backend development depends on Python.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+            {"name": "Google", "type": "Organization"},
+            {"name": "Backend Development", "type": "Concept"},
+            {"name": "Python", "type": "ProgrammingLanguage"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+            {"subject": "User", "predicate": "USES_AT", "object": "Google"},
+        ],
+        "metadata": {
+            "depends_on": {"Backend Development": "Python"},
+        },
+    }
+
+    params = OutboxWorker._graph_params(memory)
+    edges = {
+        (edge["subject_key"], edge["predicate"], edge["object_key"])
+        for edge in params["relationships"]
+    }
+
+    assert ("user", "USES", "c++") in edges
+    assert ("user", "USES_AT", "google") in edges
+    assert ("backend development", "DEPENDS_ON", "python") in edges
+    assert json.loads(params["metadata_json"])["depends_on"] == {
+        "Backend Development": "Python"
+    }
