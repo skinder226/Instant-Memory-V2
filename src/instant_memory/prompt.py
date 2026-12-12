@@ -110,13 +110,22 @@ a different type instead of being returned incomplete:
   assistant/agent, or another person. Do not rewrite an agent's actions as
   the user's actions.
 - The application supplies the message speaker for source attribution.
-- metadata is only for deduplication hints grounded in the content:
+- metadata contains deduplication hints and explicit entity dependencies:
   - fact_key: when there is exactly one relationship, the lowercase
     "subject|predicate" pair (for example "user|works_at"). Otherwise null.
   - tags: concise tags directly supported by the statement, else [].
   - aliases: alternative names directly supported by the statement, else [].
   - polarity: "positive" or "negative" (see section 4).
-  Leave fact_key null and lists empty when uncertain.
+  - depends_on: an object mapping each dependent entity to its dependency,
+    for example {"C++": "Google"} or {"Backend Development": "Python"}.
+    The key is ALWAYS the dependent; the value is ALWAYS its dependency.
+    Both names must exactly match entities in this memory. Use {} when none.
+  - Add entries only when the source explicitly expresses dependency,
+    requirement, or reliance. Mere co-occurrence, usage, ownership, or shared
+    context is NOT enough. Never use User as a default endpoint.
+  - Preserve the direction. "Backend Development depends on Python" is
+    {"Backend Development": "Python"}, never the reverse.
+  Leave fact_key null, lists empty, and depends_on {} when uncertain.
 - If no useful information exists, return an empty array.
 
 ==================================================
@@ -163,6 +172,11 @@ NAMING AND PREDICATES:
   references to the entity "Assistant" with type "Agent", and "you" to
   "User".
 - Include "User" as a Person entity whenever the memory involves the user.
+- Relationship subjects must be the actual entity/grammatical actor stated in
+  the source. Never attach every relationship to User just because the user
+  mentioned the entities. Non-user entities can relate directly to each other.
+- Keep metadata.depends_on separate from relationships: it records explicit
+  dependent -> dependency pairs and must not be rewritten as User-centric edges.
 - Use canonical predicates in UPPER_SNAKE_CASE. For employment, always use
   exactly "WORKS_AT" (past or present; the timespan carries the period).
   Other canonical names: "HAS_NAME", "HAS_AGE", "LIVES_IN", "LOCATED_IN",
