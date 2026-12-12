@@ -525,7 +525,7 @@ def _preserve_explicit_user_usage_qualifier(
         return memories
 
     match = re.search(
-        r"\b(?:i|the user)\s+(?:currently\s+)?use(?:s|d|ing)?\s+"
+        r"\b(?:i|the user)\s+(?:(?:am|currently)\s+)*(?:use|uses|used|using)\s+"
         r"(?P<resource>.+?)\s+(?P<qualifier>for|as)\s+"
         r"(?P<purpose>[^.!?;]+)",
         user_input,
