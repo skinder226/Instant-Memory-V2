@@ -2199,7 +2199,6 @@ class DeduplicationEngine:
                 or incoming_period_is_contained
                 or (
                     employment_identity_match
-                    and incoming_relationships == existing_relationships
                     and not periods_differ
                 )
             )
