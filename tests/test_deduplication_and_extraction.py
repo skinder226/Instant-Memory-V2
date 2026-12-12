@@ -204,7 +204,7 @@ def test_extraction_keeps_first_person_usage_and_purpose_in_one_memory(monkeypat
         {
             "subject": "User",
             "predicate": "USES_FOR",
-            "object": "Backend Development",
+            "object": "backend development",
         },
     ]
     assert saved["semantic_details"] is None
