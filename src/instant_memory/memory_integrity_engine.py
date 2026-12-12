@@ -278,14 +278,20 @@ class MemoryIntegrityEngine:
         repairs: list[dict[str, Any]],
     ) -> None:
         memory_type = document.get("memory_type")
-        if not evidence:
+        # The original input may contain several independent facts. Applying
+        # every source-level rule to every extracted memory contaminates one
+        # memory with relationships belonging to another. Scope deterministic
+        # repairs to this memory's own extracted content.
+        memory_content = document.get("content")
+        rule_evidence = memory_content if isinstance(memory_content, str) else ""
+        if not rule_evidence:
             return
         for rule in self._USER_RULES:
             if memory_type not in rule.memory_types or speaker != "user":
                 continue
             match = next(
-                (re.search(pattern, evidence, flags=re.IGNORECASE) for pattern in rule.patterns
-                 if re.search(pattern, evidence, flags=re.IGNORECASE)),
+                (re.search(pattern, rule_rule_evidence, flags=re.IGNORECASE) for pattern in rule.patterns
+                 if re.search(pattern, rule_rule_evidence, flags=re.IGNORECASE)),
                 None,
             )
             if match is None:
@@ -306,10 +312,10 @@ class MemoryIntegrityEngine:
 
             predicate = normalize_relationship_predicate(rule.predicate)
             expected = {"subject": rule.subject, "predicate": predicate, "object": value}
-            self._ensure_entity(entities, rule.subject, rule.subject_type, repairs, evidence)
+            self._ensure_entity(entities, rule.subject, rule.subject_type, repairs, rule_evidence)
             self._ensure_entity(
                 entities, value, self._infer_entity_type(value, predicate),
-                repairs, evidence,
+                repairs, rule_evidence,
             )
             related_predicates = {predicate}
             for positive_predicate, (negative_predicate, _pattern) in self._NEGATIVE_PREDICATES.items():
@@ -339,7 +345,7 @@ class MemoryIntegrityEngine:
                     repairs.append(self._repair(
                         rule.name, f"relationships[{index}]", before, expected,
                         "Reconciled the extracted relation to the explicit source statement.",
-                        evidence,
+                        rule_evidence,
                     ))
                 for duplicate_index in reversed(matches[1:]):
                     removed = relationships.pop(duplicate_index)
@@ -347,14 +353,14 @@ class MemoryIntegrityEngine:
                         "remove_duplicate_evidence_relationship",
                         f"relationships[{duplicate_index}]", removed, None,
                         "Removed a repeated relation for the same explicitly stated fact.",
-                        evidence,
+                        rule_evidence,
                     ))
             else:
                 relationships.append(expected)
                 repairs.append(self._repair(
                     rule.name, "relationships", None, expected,
                     "Added a relation directly supported by the original input.",
-                    evidence,
+                    rule_evidence,
                 ))
 
         # Generic semantic copula: "X is a Y". Both endpoint strings must be
@@ -362,7 +368,7 @@ class MemoryIntegrityEngine:
         if memory_type == "semantic":
             match = re.search(
                 r"\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\s+[A-Z][A-Za-z0-9_.+#-]*)*)\s+is\s+(?:a|an)\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
-                evidence,
+                rule_evidence,
                 re.IGNORECASE,
             )
             if match:
@@ -389,14 +395,14 @@ class MemoryIntegrityEngine:
                         repairs.append(self._repair(
                             "explicit_semantic_is_a", "relationships", None, expected,
                             "Added an IS_A relation explicitly expressed in the source.",
-                            evidence,
+                            rule_evidence,
                         ))
 
         # Explicit negative semantic copulas must not be stored as positive IS_A edges.
         if memory_type == "semantic":
             negative_match = re.search(
                 r"\b(?P<subject>[A-Z][A-Za-z0-9_.+#-]*(?:\s+[A-Z][A-Za-z0-9_.+#-]*)*)\s+(?:is not|isn't)\s+(?:a|an)\s+(?P<object>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
-                evidence,
+                rule_evidence,
                 re.IGNORECASE,
             )
             if negative_match:
@@ -423,7 +429,7 @@ class MemoryIntegrityEngine:
                     repairs.append(self._repair(
                         "explicit_negative_semantic_relation", "relationships", None, expected,
                         "Added a negative IS_A relation explicitly expressed in the source.",
-                        evidence,
+                        rule_evidence,
                     ))
 
         # Episodic relationships are reconstructed only from explicit event
@@ -433,7 +439,7 @@ class MemoryIntegrityEngine:
             details = details if isinstance(details, dict) else {}
             event_match = re.search(
                 r"\b((?:[A-Za-z][\w'-]*\s+){0,3}(?:project\s+review|design\s+review|code\s+review|meeting|review|appointment|interview|conference|workshop|presentation|deployment|release|launch|incident|call|session))\b",
-                evidence,
+                rule_evidence,
                 re.IGNORECASE,
             )
             if event_match:
@@ -457,7 +463,7 @@ class MemoryIntegrityEngine:
                 if speaker == "user" and user_participates:
                     predicate = (
                         "ATTENDED"
-                        if re.search(r"\b(attend(?:ed)?|went to|joined)\b", evidence, re.IGNORECASE)
+                        if re.search(r"\b(attend(?:ed)?|went to|joined)\b", rule_evidence, re.IGNORECASE)
                         else "PARTICIPATED_IN"
                     )
                     self._ensure_entity(entities, "User", "Person", repairs, evidence)
@@ -474,7 +480,7 @@ class MemoryIntegrityEngine:
                         repairs.append(self._repair(
                             "explicit_event_participation", "relationships", None, expected,
                             "The source explicitly describes the user participating in this event.",
-                            evidence,
+                            rule_evidence,
                         ))
 
                 location = details.get("location")
@@ -493,7 +499,7 @@ class MemoryIntegrityEngine:
                         repairs.append(self._repair(
                             "explicit_event_location", "relationships", None, expected,
                             "The event and its location are both explicitly grounded in the source.",
-                            evidence,
+                            rule_evidence,
                         ))
 
     def _repair_or_flag_relationship_endpoints(
