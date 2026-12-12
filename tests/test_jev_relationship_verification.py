@@ -148,13 +148,25 @@ def test_extraction_is_corrected_and_reverified(monkeypatch):
     memory = {
         "memory_type": "personal",
         "content": "The user likes Python.",
-        "entities": [],
-        "relationships": [],
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "ProgrammingLanguage"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "LIKES",
+            "object": "Python",
+        }],
         "metadata": {},
     }
     corrected = {
         **memory,
         "content": "The user uses Python.",
+        "relationships": [{
+            "subject": "User",
+            "predicate": "USES",
+            "object": "Python",
+        }],
     }
     calls = {"verify": 0, "correct": 0}
 
@@ -233,8 +245,15 @@ def test_correction_loop_stops_after_two_attempts(monkeypatch):
     memory = {
         "memory_type": "personal",
         "content": "The user likes Python.",
-        "entities": [],
-        "relationships": [],
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "ProgrammingLanguage"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "LIKES",
+            "object": "Python",
+        }],
         "metadata": {},
     }
     calls = {"verify": 0, "correct": 0}
@@ -248,7 +267,15 @@ def test_correction_loop_stops_after_two_attempts(monkeypatch):
 
     def fake_invoke(_messages):
         calls["correct"] += 1
-        return type("Response", (), {"content": json.dumps(memory)})()
+        corrected = {
+            **memory,
+            "relationships": [{
+                "subject": "User",
+                "predicate": "USES" if calls["correct"] == 1 else "LIKES",
+                "object": "Python",
+            }],
+        }
+        return type("Response", (), {"content": json.dumps(corrected)})()
 
     monkeypatch.setattr(save_mem, "_integrity_engine", FakeEngine())
     monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
