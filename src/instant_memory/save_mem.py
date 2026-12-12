@@ -273,6 +273,14 @@ def _validate_memory_with_corrections(
                 "the correction was rejected without saving."
             )
         if any(
+            index < 0 or index >= len(previous_relationships)
+            for index in unsupported_indexes
+        ):
+            raise ValueError(
+                "JEV returned a relationship issue path outside the extracted "
+                "relationship list; the verifier result was rejected without saving."
+            )
+        if any(
             relationship_key(previous_relationships[index])
             != relationship_key(corrected_relationships[index])
             for index in range(len(previous_relationships))
