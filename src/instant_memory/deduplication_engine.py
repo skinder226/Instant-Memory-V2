@@ -681,6 +681,8 @@ _MULTI_VALUE_PREDICATES = {
     "SPEAKS",
     "INTERESTED_IN",
     "MEMBER_OF",
+    "USED_FOR",
+    "SERVES_AS",
 }
 
 
