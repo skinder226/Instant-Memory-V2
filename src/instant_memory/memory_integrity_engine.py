@@ -610,6 +610,31 @@ class MemoryIntegrityEngine:
                 index for index, item in enumerate(relationships)
                 if isinstance(item, dict)
             ]
+            # Treat malformed JEV output as verifier failure, never as evidence
+            # that the extractor made a bad claim.
+            if verification_error is None:
+                expected_count = len(relation_indexes)
+                if not isinstance(verdicts, list) or len(verdicts) != expected_count:
+                    verification_error = "Verifier returned an incomplete result set."
+                else:
+                    for expected_index, item in enumerate(verdicts):
+                        if (
+                            not isinstance(item, dict)
+                            or item.get("index") != expected_index
+                            or item.get("verdict") not in {
+                                "supported", "contradicted", "insufficient"
+                            }
+                            or not isinstance(item.get("reason", ""), str)
+                            or not (
+                                isinstance(item.get("evidence"), str)
+                                or isinstance(item.get("evidence_quote", ""), str)
+                            )
+                        ):
+                            verification_error = (
+                                f"Verifier returned a malformed result for relationship "
+                                f"{expected_index}."
+                            )
+                            break
             if verification_error is not None or len(verdicts) != len(relation_indexes):
                 for index in relation_indexes:
                     issues.append(self._issue(
@@ -625,11 +650,18 @@ class MemoryIntegrityEngine:
                     status = verdict.get("verdict") if isinstance(verdict, dict) else None
                     quote = verdict.get("evidence_quote", "") if isinstance(verdict, dict) else ""
                     reason = verdict.get("reason", "") if isinstance(verdict, dict) else ""
+                    source_is_bound = (
+                        isinstance(verdict, dict)
+                        and verdict.get("evidence") == evidence
+                        and bool(evidence.strip())
+                    )
                     quote_is_grounded = (
                         isinstance(quote, str) and bool(quote.strip())
                         and quote.casefold() in evidence.casefold()
                     )
-                    if status != "supported" or not quote_is_grounded:
+                    if status != "supported" or not (
+                        source_is_bound or quote_is_grounded
+                    ):
                         detail = (
                             f"Semantic verifier classified this claim as {status!r}. {reason}".strip()
                             if status in {"contradicted", "insufficient"}
