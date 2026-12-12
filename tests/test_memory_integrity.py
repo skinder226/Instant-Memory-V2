@@ -1,3 +1,5 @@
+import pytest
+
 from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
 
 
