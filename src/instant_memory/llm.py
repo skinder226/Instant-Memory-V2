@@ -40,6 +40,7 @@ class LazyExtractor:
                 model="openai/gpt-oss-120b",
                 api_key=api_key,
                 temperature=0.0,
+                
             )
         return self._model
 

@@ -1224,7 +1224,7 @@ def _prompt_due_reviews(user_id: str) -> None:
         except Exception as exc:
             logger.exception("Unable to resolve review; it remains pending.")
             print("[bold red]Review action failed. Full error details:[/bold red]")
-            print(_safe_exception_traceback(exc), markup=False)
+            print(_safe_exception_traceback(exc))
             print("[yellow]The review remains pending.[/yellow]")
             return
 
@@ -1286,7 +1286,7 @@ def run_terminal(user_id: str | None = None) -> None:
         except Exception as exc:
             logger.exception("Terminal input processing failed.")
             print("[bold red]Input processing failed. Full error details:[/bold red]")
-            print(_safe_exception_traceback(exc), markup=False)
+            print(_safe_exception_traceback(exc))
             print("[yellow]This input was not confirmed as saved. You can retry it.[/yellow]")
 
 

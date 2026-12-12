@@ -94,12 +94,9 @@ a different type instead of being returned incomplete:
 - Extract meaningful and useful information only.
 - Do not invent facts or make unsupported assumptions.
 - Do not extract greetings or meaningless conversation.
-- Split independent facts into separate atomic memories, but do NOT
-  split one actor-action statement from its purpose, role, condition, or
-  other qualifier. Those qualifiers are part of the same fact.
-- Preserve the original grammatical actor, meaning, and context, including
-  negation, hedging, and attribution (see section 4). Never promote a
-  first-person action into a general fact about its object.
+- Split independent facts into separate atomic memories.
+- Preserve the original meaning and context, including negation, hedging,
+  and attribution (see section 4).
 - Remove only exact duplicates within the same input. Preserve conflicting
   values, distinct events, and different procedures for the deduplication
   engine to evaluate.
@@ -168,42 +165,8 @@ NAMING AND PREDICATES:
 - Include "User" as a Person entity whenever the memory involves the user.
 - Use canonical predicates in UPPER_SNAKE_CASE. For employment, always use
   exactly "WORKS_AT" (past or present; the timespan carries the period).
-  Other canonical names include "HAS_NAME", "HAS_AGE", "LIVES_IN",
-  "LOCATED_IN", "USES", "USES_FOR", "USES_AS", "USED_FOR", and
-  "SERVES_AS". Use the most precise
-  predicate that expresses the stated relationship; do not invent a new
-  spelling for the same meaning.
-- ATTRIBUTION AND PURPOSE (CRITICAL):
-  - Preserve the grammatical actor of every statement. A first-person
-    statement such as "I use Python for backend development" is about the
-    USER'S use of Python for that purpose. It is NOT a general claim that
-    Python itself is used for backend development.
-  - Keep the actor, action, resource, and purpose/role together in ONE
-    memory. Do not split a purpose or role qualifier into a separate
-    world-fact/semantic memory.
-  - For "I use Python for backend development", create one PERSONAL memory
-    whose content preserves the full statement, with relationships:
-    User --USES--> Python
-    User --USES_FOR--> Backend Development
-    Both relationships belong to the same memory. Do NOT create
-    Python --USED_FOR--> Backend Development for this first-person wording.
-  - For "I use MongoDB as my primary database", create one PERSONAL memory
-    with relationships:
-    User --USES--> MongoDB
-    User --USES_AS--> Primary Database
-  - Apply this actor-preserving pattern to any person, organization, team,
-    assistant, tool, technology, database, framework, or other resource.
-    Use the actual actor stated in the source, not always User.
-  - Use RESOURCE --USED_FOR--> PURPOSE or RESOURCE --SERVES_AS--> ROLE
-    only when the source itself asserts that the resource has that property
-    (for example, "Python is used for backend development"), rather than
-    merely describing what a speaker does with it.
-  - A memory may contain multiple relationships when they express the same
-    actor's one action and its explicit qualifiers. Do not turn those
-    qualifiers into independent facts.
-  - Never infer a purpose or role from world knowledge or from a resource's
-    name. Keep real proper names intact. Every relationship must preserve
-    the source's actor and meaning.
+  Other canonical names: "HAS_NAME", "HAS_AGE", "LIVES_IN", "LOCATED_IN",
+  "USES". Do not invent a new spelling for the same meaning.
 - For an explicit age statement about the user, always create a HAS_AGE
   relationship. Example: "My age is 19" produces
   {"subject": "User", "predicate": "HAS_AGE", "object": "19"} and the
@@ -305,7 +268,7 @@ EPISODIC (episodic_details shape, exactly these keys):
 - Participants and location must ALSO appear in the entities array
   (same names, same spelling). Never list a participant or location that is
   not an entity.
-- Do not invent an event_id in the extraction output; use null. The application generates a stable event identity from supported event anchors during ingestion.
+- Do not invent an event_id; use null unless the speaker supplied one.
 - Never put timespan, dates, or any other undefined key inside
   episodic_details.
 - Store event dates and periods ONLY in the top-level timespan, never
@@ -387,8 +350,7 @@ PROCEDURAL (procedural_details shape, exactly these keys):
   stated with doubt = unverified; unclear = unknown.
   A suggestion is not proof that the user follows or completed the procedure.
 - Do not invent procedure_id, version, or related_memory_ids; use null, null,
-  and []. The application generates a stable procedure identity from the
-  extracted procedure name and purpose during ingestion.
+  and [].
 
 ==================================================
 6. MEMORY CONTENT RULES
