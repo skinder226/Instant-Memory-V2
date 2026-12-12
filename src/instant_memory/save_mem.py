@@ -28,7 +28,7 @@ from rapidfuzz import fuzz
 from rich import print
 
 from .factories.memory_factory import MemoryFactory
-from .llm import Extractor, verify_relationship_evidence
+from .llm import Extractor
 from .memory_service import (
     analyze_existing_memories,
     defer_invalid_review_answer,
