@@ -251,6 +251,52 @@ def _validate_memory_with_corrections(
                 "Groq correction changed the memory type or relationship count; "
                 "the corrected extraction was rejected without saving."
             )
+
+        def relationship_key(item: Any) -> tuple[str, str, str]:
+            if not isinstance(item, dict):
+                return ("", "", "")
+            return (
+                _normalise_entity(str(item.get("subject", ""))),
+                normalize_relationship_predicate(str(item.get("predicate", ""))),
+                _normalise_entity(str(item.get("object", ""))),
+            )
+
+        unsupported_indexes = {
+            int(match.group(1))
+            for issue in unsupported
+            if isinstance(issue.get("path"), str)
+            and (match := re.fullmatch(r"relationships\\[(\\d+)\\]", issue["path"]))
+        }
+        if not unsupported_indexes:
+            raise ValueError(
+                "JEV rejected a relationship but did not identify its exact index; "
+                "the correction was rejected without saving."
+            )
+        if any(
+            relationship_key(previous_relationships[index])
+            != relationship_key(corrected_relationships[index])
+            for index in range(len(previous_relationships))
+            if index not in unsupported_indexes
+        ):
+            raise ValueError(
+                "Groq correction changed a relationship that JEV had not rejected; "
+                "the corrected extraction was rejected without saving."
+            )
+        unsupported_keys = {
+            relationship_key(previous_relationships[index])
+            for index in unsupported_indexes
+        }
+        corrected_keys = [
+            relationship_key(item) for item in corrected_relationships
+        ]
+        if any(
+            corrected_keys.count(key) > unsupported_keys.count(key)
+            for key in unsupported_keys
+        ):
+            raise ValueError(
+                "Groq correction retained a relationship that JEV had rejected; "
+                "the corrected extraction was rejected without saving."
+            )
         if not isinstance(candidate.get("source"), dict):
             candidate["source"] = {}
         candidate["source"]["evidence"] = original_input
