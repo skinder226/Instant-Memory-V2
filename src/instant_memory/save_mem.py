@@ -576,8 +576,8 @@ def _preserve_explicit_user_usage_qualifier(
             if (
                 isinstance(memory, dict)
                 and memory.get("memory_type") == "personal"
-                and _normalise_entity(resource) in _normalise_entity(
-                    str(memory.get("content", ""))
+                and set(_normalise_entity(resource).split()).issubset(
+                    set(_normalise_entity(str(memory.get("content", ""))).split())
                 )
             ):
                 selected_index = index
