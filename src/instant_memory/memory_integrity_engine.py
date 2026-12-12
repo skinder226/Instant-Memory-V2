@@ -151,6 +151,11 @@ class MemoryIntegrityEngine:
         "USES": (r"\buse(?:s|d|ing)?\b",),
         "USES_FOR": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bfor\b",),
         "USES_AS": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bas\b",),
+        "DEPENDS_ON": (
+            r"\\bdepends?\\s+on\\b",
+            r"\\brequires?\\b",
+            r"\\brelies?\\s+on\\b",
+        ),
         "USED_FOR": (
             r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bfor\b",
             r"\b(?:is\s+)?used\s+for\b",
@@ -233,6 +238,10 @@ class MemoryIntegrityEngine:
         )
         self._check_relationship_evidence(
             relationships, support_text, speaker, metadata, repairs, issues,
+            memory_type=str(document.get("memory_type", "")),
+        )
+        self._check_dependency_metadata(
+            metadata, entities, support_text, speaker, repairs, issues,
             memory_type=str(document.get("memory_type", "")),
         )
         self._check_orphan_entities(
@@ -1138,6 +1147,69 @@ class MemoryIntegrityEngine:
                 "typed_entity_missing", f"Typed detail references {name!r}, which is not source-supported as an entity.",
                 path, "blocking",
             ))
+
+    def _check_dependency_metadata(
+        self, metadata, entities, evidence, speaker, repairs, issues,
+        *, memory_type="",
+    ):
+        """Validate metadata.depends_on as dependent -> dependency edges."""
+        dependencies = metadata.get("depends_on", {})
+        if dependencies is None:
+            dependencies = {}
+            metadata["depends_on"] = dependencies
+            repairs.append(self._repair(
+                "default_dependency_map", "metadata.depends_on", None, {},
+                "Initialized the optional dependency map.", evidence,
+            ))
+        if not isinstance(dependencies, dict):
+            issues.append(self._issue(
+                "dependency_map_invalid",
+                "metadata.depends_on must map dependent entity names to dependency entity names.",
+                "metadata.depends_on", "blocking",
+            ))
+            return
+        edges = []
+        paths = []
+        for dependent, dependency in dependencies.items():
+            path = f"metadata.depends_on[{dependent!r}]"
+            if not isinstance(dependent, str) or not dependent.strip() or not isinstance(dependency, str) or not dependency.strip():
+                issues.append(self._issue(
+                    "dependency_endpoint_invalid",
+                    "Each dependency entry must contain two non-empty entity names.",
+                    path, "blocking",
+                ))
+                continue
+            if self._norm(dependent) == self._norm(dependency):
+                issues.append(self._issue(
+                    "dependency_self_reference", "An entity cannot depend on itself.",
+                    path, "blocking",
+                ))
+                continue
+            missing = [name for name in (dependent, dependency) if not self._find_entity(entities, name)]
+            if missing:
+                issues.append(self._issue(
+                    "dependency_entity_missing",
+                    "Both dependency endpoints must exist in entities; missing: " + ", ".join(repr(x) for x in missing),
+                    path, "blocking",
+                ))
+                continue
+            edges.append({"subject": dependent, "predicate": "DEPENDS_ON", "object": dependency})
+            paths.append(path)
+        if not edges:
+            return
+        local_issues, local_repairs = [], []
+        self._check_relationship_evidence(
+            edges, evidence, speaker, {}, local_repairs, local_issues,
+            memory_type=memory_type,
+        )
+        for issue in local_issues:
+            match = re.search(r"relationships\\[(\\d+)\\]", issue.get("path", ""))
+            index = int(match.group(1)) if match else 0
+            issue["path"] = paths[index] if index < len(paths) else "metadata.depends_on"
+            issue["code"] = "dependency_not_supported_by_evidence"
+            issue["message"] = "Source evidence does not support this dependent -> dependency mapping. " + issue.get("message", "")
+            issues.append(issue)
+        repairs.extend(local_repairs)
 
     def _inspect_entities(self, entities, issues, repairs):
         for index, entity in enumerate(entities):
