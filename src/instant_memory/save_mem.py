@@ -584,13 +584,7 @@ def _preserve_explicit_user_usage_qualifier(
 
     normalized = deepcopy(memories[selected_index])
     normalized["memory_type"] = "personal"
-    normalized["content"] = expected_content
-    normalized["summary"] = expected_content.rstrip(".")
-    normalized["category"] = normalized.get("category") or "Tool Usage"
-    normalized["relationships"] = [
-        {"subject": "User", "predicate": "USES", "object": resource},
-        {"subject": "User", "predicate": expected_predicate, "object": purpose},
-    ]
+    normalized["category"] = "Tool Usage"
 
     entities = normalized.get("entities")
     if not isinstance(entities, list):
@@ -610,6 +604,20 @@ def _preserve_explicit_user_usage_qualifier(
             entities.append(entity)
             entity_by_name[key] = entity
     normalized["entities"] = entities
+    # Relationship endpoints must reuse the canonical entity spelling.
+    resource = entity_by_name[_normalise_entity(resource)]["name"]
+    purpose = entity_by_name[_normalise_entity(purpose)]["name"]
+    expected_content = (
+        f"The user uses {resource} for {purpose}."
+        if qualifier == "for"
+        else f"The user uses {resource} as {purpose}."
+    )
+    normalized["content"] = expected_content
+    normalized["summary"] = expected_content.rstrip(".")
+    normalized["relationships"] = [
+        {"subject": "User", "predicate": "USES", "object": resource},
+        {"subject": "User", "predicate": expected_predicate, "object": purpose},
+    ]
 
     normalized["episodic_details"] = None
     normalized["semantic_details"] = None
