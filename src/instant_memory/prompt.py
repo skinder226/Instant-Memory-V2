@@ -179,10 +179,20 @@ NAMING AND PREDICATES:
   mentioned the entities. Non-user entities can relate directly to each other.
 - Keep metadata.depends_on separate from relationships: it records explicit
   dependent -> dependency pairs and must not be rewritten as User-centric edges.
+- Resolve explicit contextual references such as "there", "at that company",
+  and "at that workplace" only when the immediately preceding clause names
+  one unambiguous organization or location. Preserve the resolved place in
+  the memory content and relationships; do not guess when multiple
+  antecedents are possible.
+- For "I work at Google and I use C++ there", preserve the personal usage
+  fact with both {"subject":"User","predicate":"USES","object":"C++"} and
+  {"subject":"User","predicate":"USES_AT","object":"Google"}. The second
+  edge records the workplace context of the user's use; it does not mean
+  C++ depends on Google. Keep metadata.depends_on as {}.
 - Use canonical predicates in UPPER_SNAKE_CASE. For employment, always use
   exactly "WORKS_AT" (past or present; the timespan carries the period).
   Other canonical names: "HAS_NAME", "HAS_AGE", "LIVES_IN", "LOCATED_IN",
-  "USES". Do not invent a new spelling for the same meaning.
+  "USES", "USES_AT". Do not invent a new spelling for the same meaning.
 - For an explicit age statement about the user, always create a HAS_AGE
   relationship. Example: "My age is 19" produces
   {"subject": "User", "predicate": "HAS_AGE", "object": "19"} and the
