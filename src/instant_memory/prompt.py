@@ -94,9 +94,12 @@ a different type instead of being returned incomplete:
 - Extract meaningful and useful information only.
 - Do not invent facts or make unsupported assumptions.
 - Do not extract greetings or meaningless conversation.
-- Split independent facts into separate atomic memories.
-- Preserve the original meaning and context, including negation, hedging,
-  and attribution (see section 4).
+- Split independent facts into separate atomic memories, but do NOT
+  split one actor-action statement from its purpose, role, condition, or
+  other qualifier. Those qualifiers are part of the same fact.
+- Preserve the original grammatical actor, meaning, and context, including
+  negation, hedging, and attribution (see section 4). Never promote a
+  first-person action into a general fact about its object.
 - Remove only exact duplicates within the same input. Preserve conflicting
   values, distinct events, and different procedures for the deduplication
   engine to evaluate.
@@ -169,26 +172,37 @@ NAMING AND PREDICATES:
   "LOCATED_IN", "USES", "USED_FOR", and "SERVES_AS". Use the most precise
   predicate that expresses the stated relationship; do not invent a new
   spelling for the same meaning.
-- GRAPH DECOMPOSITION (IMPORTANT):
-  - Represent a tool/technology and its stated purpose as a chain of
-    independently meaningful relationships, not as a compound tool entity.
-  - For a statement such as "I use Python for backend development", create:
+- ATTRIBUTION AND PURPOSE (CRITICAL):
+  - Preserve the grammatical actor of every statement. A first-person
+    statement such as "I use Python for backend development" is about the
+    USER'S use of Python for that purpose. It is NOT a general claim that
+    Python itself is used for backend development.
+  - Keep the actor, action, resource, and purpose/role together in ONE
+    memory. Do not split a purpose or role qualifier into a separate
+    world-fact/semantic memory.
+  - For "I use Python for backend development", create one PERSONAL memory
+    whose content preserves the full statement, with relationships:
     User --USES--> Python
-    Python --USED_FOR--> Backend Development
-    Add User, Python, and Backend Development as entities with exact endpoint
-    spelling. Do NOT create "Python for backend development" as an entity.
-  - Apply this rule to any technology, tool, library, framework, database,
-    platform, or resource and any explicitly stated purpose. Examples include
-    Docker used for containerization and React used for frontend development.
-  - For an explicit role or function ("I use MongoDB as my primary database"),
-    create User --USES--> MongoDB and MongoDB --SERVES_AS--> Primary Database.
-  - Only create the second edge when the purpose/role is explicitly stated.
-    Never infer a purpose from world knowledge or from the technology name.
-  - Keep compound names that are actual named entities (for example, a
-    product name or project name) intact. Decompose the relationship, not
-    the proper name.
-  - Every edge must be directly supported by the source evidence and must
-    pass relationship verification independently.
+    User --USES_FOR--> Backend Development
+    Both relationships belong to the same memory. Do NOT create
+    Python --USED_FOR--> Backend Development for this first-person wording.
+  - For "I use MongoDB as my primary database", create one PERSONAL memory
+    with relationships:
+    User --USES--> MongoDB
+    User --USES_AS--> Primary Database
+  - Apply this actor-preserving pattern to any person, organization, team,
+    assistant, tool, technology, database, framework, or other resource.
+    Use the actual actor stated in the source, not always User.
+  - Use RESOURCE --USED_FOR--> PURPOSE or RESOURCE --SERVES_AS--> ROLE
+    only when the source itself asserts that the resource has that property
+    (for example, "Python is used for backend development"), rather than
+    merely describing what a speaker does with it.
+  - A memory may contain multiple relationships when they express the same
+    actor's one action and its explicit qualifiers. Do not turn those
+    qualifiers into independent facts.
+  - Never infer a purpose or role from world knowledge or from a resource's
+    name. Keep real proper names intact. Every relationship must preserve
+    the source's actor and meaning.
 - For an explicit age statement about the user, always create a HAS_AGE
   relationship. Example: "My age is 19" produces
   {"subject": "User", "predicate": "HAS_AGE", "object": "19"} and the
