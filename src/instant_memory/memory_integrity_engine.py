@@ -278,10 +278,12 @@ class MemoryIntegrityEngine:
         repairs: list[dict[str, Any]],
     ) -> None:
         memory_type = document.get("memory_type")
-        # The original input is the evidence source, but deterministic repairs
-        # must also be explicitly represented in THIS extracted memory. Requiring
-        # the same rule pattern in both prevents facts from sibling memories
-        # leaking across a multi-fact source sentence.
+        # Parse the claim from the original user evidence, then scope it to
+        # this extracted memory by requiring the captured entity/value to occur
+        # in this memory's own content. Do not require identical wording:
+        # "My age is 19" and "The user is 19 years old" are equivalent
+        # representations. This value-level gate prevents sibling facts from
+        # inheriting one another's repairs.
         memory_content = document.get("content")
         memory_content = memory_content if isinstance(memory_content, str) else ""
         if not evidence or not memory_content:
@@ -292,24 +294,15 @@ class MemoryIntegrityEngine:
                 continue
             match = next(
                 (
-                    re.search(pattern, evidence, flags=re.IGNORECASE)
+                    found
                     for pattern in rule.patterns
-                    if re.search(pattern, evidence, flags=re.IGNORECASE)
-                    and re.search(pattern, memory_content, flags=re.IGNORECASE)
+                    if (found := re.search(pattern, evidence, flags=re.IGNORECASE))
+                    and self._mentioned(found.group("value"), memory_content)
                 ),
                 None,
             )
             if match is None:
                 continue
-            # Use the memory-local match for the captured value so the repair
-            # cannot import an entity/value from another clause.
-            match = next(
-                re.search(pattern, memory_content, flags=re.IGNORECASE)
-                for pattern in rule.patterns
-                if re.search(pattern, evidence, flags=re.IGNORECASE)
-                and re.search(pattern, memory_content, flags=re.IGNORECASE)
-            )
-            rule_evidence = evidence
             value = match.group("value").strip().strip(" .,!?:;")
             if not value:
                 continue
