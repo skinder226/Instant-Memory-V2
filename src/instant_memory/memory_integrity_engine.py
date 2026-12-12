@@ -152,9 +152,9 @@ class MemoryIntegrityEngine:
         "USES_FOR": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bfor\b",),
         "USES_AS": (r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bas\b",),
         "DEPENDS_ON": (
-            r"\\bdepends?\\s+on\\b",
-            r"\\brequires?\\b",
-            r"\\brelies?\\s+on\\b",
+            r"\bdepends?\s+on\b",
+            r"\brequires?\b",
+            r"\brelies?\s+on\b",
         ),
         "USED_FOR": (
             r"\buse(?:s|d|ing)?\b[^.!?;]{0,100}\bfor\b",
@@ -1203,7 +1203,7 @@ class MemoryIntegrityEngine:
             memory_type=memory_type,
         )
         for issue in local_issues:
-            match = re.search(r"relationships\\[(\\d+)\\]", issue.get("path", ""))
+            match = re.search(r"relationships\[(\d+)\]", issue.get("path", ""))
             index = int(match.group(1)) if match else 0
             issue["path"] = paths[index] if index < len(paths) else "metadata.depends_on"
             issue["code"] = "dependency_not_supported_by_evidence"
