@@ -75,7 +75,7 @@ def extracted(content: str, *, category: str = "Personal"):
     }
 
 
-def test_extraction_parses_json_array(monkeypatch):
+def test_extraction_parses_json_array(monkeypatch, caplog):
     payload = [extracted("The user likes Python.")]
     system_prompts = []
 
@@ -93,6 +93,9 @@ def test_extraction_parses_json_array(monkeypatch):
     assert result[0]["content"] == "The user likes Python."
     assert "the type from meaning and context" in system_prompts[0].casefold()
     assert "The input was supplied by the user" in system_prompts[0]
+    assert "RAW GROQ EXTRACTION RESPONSE" in caplog.text
+    assert "RAW GROQ EXTRACTED MEMORIES" in caplog.text
+    assert '"The user likes Python."' in caplog.text
 
 
 def test_extraction_uses_agent_speaker_context_without_type_argument(monkeypatch):
