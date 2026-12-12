@@ -1309,3 +1309,69 @@ def test_there_context_is_not_guessed_when_no_explicit_workplace_anchor(monkeypa
     result = extract_memories("I use C++ there.")
 
     assert result[0]["relationships"] == personal["relationships"]
+
+def test_graph_candidate_search_includes_dependency_entities_and_direction():
+    class Cursor(list):
+        def limit(self, _count):
+            return self
+
+        def sort(self, *_args):
+            return self
+
+    class Memories:
+        def find(self, *_args, **_kwargs):
+            return Cursor()
+
+    class GraphSession:
+        def __init__(self):
+            self.params = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def run(self, _query, **params):
+            self.params = params
+            return []
+
+    class Neo4j:
+        def __init__(self):
+            self.current_session = GraphSession()
+
+        def session(self):
+            return self.current_session
+
+    from instant_memory.schema import EntitySchema
+
+    incoming = memory(
+        "incoming",
+        "Backend Development depends on Python.",
+        category="Technology Dependency",
+        relationships=False,
+    ).model_copy(update={
+        "entities": [
+            EntitySchema(name="Backend Development", type="Concept"),
+            EntitySchema(name="Python", type="ProgrammingLanguage"),
+        ],
+        "metadata": {"depends_on": {"Backend Development": "Python"}},
+    })
+    graph = Neo4j()
+    engine = object.__new__(DeduplicationEngine)
+    engine.memories = Memories()
+    engine.candidate_limit = 10
+    engine.pinecone = None
+    engine.embedding_function = None
+    engine.neo4j = graph
+
+    engine._find_candidates(incoming)
+
+    assert graph.current_session.params["entity_keys"] == [
+        "backend development",
+        "python",
+    ]
+    assert graph.current_session.params["subject_keys"] == [
+        "backend development",
+    ]
+    assert graph.current_session.params["predicates"] == ["DEPENDS_ON"]
