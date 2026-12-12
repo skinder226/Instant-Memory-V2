@@ -992,10 +992,31 @@ def _save_extracted_memories(
 
     dependency_owners: dict[tuple[str, str], int] = {}
     dependency_refs: list[tuple[int, tuple[str, str]]] = []
+    # Shared non-actor entities connect memories extracted from the same
+    # statement. For example, WORKS_AT Google and USES_AT Google belong to
+    # one evidence group. Do not group on the generic User node alone.
+    shared_entity_owners: dict[tuple[str, str], int] = {}
     for index, (raw_memory, document, _error) in enumerate(prepared):
         candidate = document if isinstance(document, dict) else raw_memory
         if not isinstance(candidate, dict):
             continue
+
+        entities = candidate.get("entities")
+        if isinstance(entities, list):
+            for entity in entities:
+                if not isinstance(entity, dict):
+                    continue
+                entity_name = _normalise_entity(str(entity.get("name", "")))
+                entity_type = _normalise(str(entity.get("type", "")))
+                if not entity_name or entity_name in {"user", "assistant", "system"}:
+                    continue
+                entity_key = (entity_type, entity_name)
+                previous = shared_entity_owners.get(entity_key)
+                if previous is None:
+                    shared_entity_owners[entity_key] = index
+                else:
+                    join_groups(index, previous)
+
         for detail_field, identity_field, kind in (
             ("episodic_details", "event_id", "event"),
             ("procedural_details", "procedure_id", "procedure"),
