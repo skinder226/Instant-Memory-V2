@@ -57,8 +57,13 @@ class MemoryIntegrityEngine:
         relationship_verifier: Callable[
             [str, str, str, list[dict[str, Any]]], list[dict[str, Any]]
         ] | None = None,
+        relationship_discoverer: Callable[
+            [str, str, str, list[dict[str, Any]], list[dict[str, Any]]],
+            list[dict[str, Any]],
+        ] | None = None,
     ) -> None:
         self._relationship_verifier = relationship_verifier
+        self._relationship_discoverer = relationship_discoverer
 
     # These patterns cover deterministic, high-precision statements. They are
     # not intended to replace the extractor or infer arbitrary relationships.
@@ -245,6 +250,38 @@ class MemoryIntegrityEngine:
         self._inspect_entities(entities, issues, repairs)
         self._inspect_relationships(relationships, issues, repairs)
         self._apply_evidence_rules(document, entities, relationships, speaker, support_text, repairs)
+        if self._relationship_discoverer is not None and support_text and len(entities) >= 2:
+            try:
+                proposed = self._relationship_discoverer(
+                    support_text,
+                    speaker,
+                    str(document.get("memory_type", "")),
+                    entities,
+                    relationships,
+                )
+                if not isinstance(proposed, list):
+                    raise ValueError("Relationship discoverer must return a list.")
+                for relation in proposed:
+                    if not isinstance(relation, dict) or set(relation) != {"subject", "predicate", "object"}:
+                        raise ValueError("Relationship discoverer returned an invalid edge.")
+                    if not self._find_entity(entities, relation.get("subject")) or not self._find_entity(entities, relation.get("object")):
+                        raise ValueError("Discovered relationship endpoint is not an extracted entity.")
+                    relationships.append(deepcopy(relation))
+                    repairs.append(self._repair(
+                        "discover_source_supported_relationship",
+                        "relationships",
+                        None,
+                        relation,
+                        "Proposed by dynamic source-level relationship discovery; it must pass relationship verification before saving.",
+                        support_text,
+                    ))
+            except Exception as exc:
+                issues.append(self._issue(
+                    "relationship_discovery_unavailable",
+                    f"Dynamic relationship discovery failed; graph completeness cannot be established: {type(exc).__name__}: {exc}",
+                    "relationships",
+                    "blocking",
+                ))
         self._repair_or_flag_relationship_endpoints(
             entities, relationships, support_text, speaker, repairs, issues
         )
