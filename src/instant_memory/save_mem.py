@@ -159,7 +159,7 @@ def _correct_extracted_memory(
             for item in content
         )
     if not isinstance(content, str):
-        raise ValueError("Groq correction returned a non-text response.")
+        raise ValueError("NVIDIA NIM correction returned a non-text response.")
     cleaned = re.sub(
         r"^\s*\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$",
         "",
@@ -238,7 +238,7 @@ def _validate_memory_with_corrections(
 
         # JEV issue paths index the integrity engine's expanded, normalized
         # relationship list (including dynamically discovered edges), not the
-        # original Groq extraction. Use that exact validated snapshot for the
+        # original NVIDIA NIM extraction. Use that exact validated snapshot for the
         # correction prompt and preservation checks.
         rejected_memory = integrity_result.memory
         previous_relationships = rejected_memory.get("relationships")
@@ -375,7 +375,7 @@ def _safe_exception_traceback(exc: Exception) -> str:
     rendered = "".join(
         traceback.format_exception(type(exc), exc, exc.__traceback__)
     )
-    for secret_name in ("OPENROUTER_API_KEY", "GROQ_API_KEY"):
+    for secret_name in ("OPENROUTER_API_KEY", "Mem_llm_Api", "NVIDIA_API_KEY"):
         secret = os.getenv(secret_name)
         if secret:
             rendered = rendered.replace(secret, "[REDACTED]")
