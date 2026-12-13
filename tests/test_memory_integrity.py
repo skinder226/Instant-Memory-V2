@@ -879,3 +879,63 @@ def test_preference_uses_prefers_predicate_and_captures_only_preferred_item():
         relation["predicate"] == "LIKES"
         for relation in result.memory["relationships"]
     )
+
+
+def test_dynamic_relationship_discovery_adds_missing_entity_to_entity_edge():
+    evidence = "I prefer dark mode when using applications."
+    discovered = []
+
+    def discoverer(source, speaker, memory_type, entities, existing):
+        assert source == evidence
+        assert speaker == "user"
+        assert memory_type == "personal"
+        assert {item["name"] for item in entities} >= {"Dark Mode", "Applications"}
+        assert len(existing) == 1
+        return [{
+            "subject": "Dark Mode",
+            "predicate": "PREFERRED_WHEN_USING",
+            "object": "Applications",
+        }]
+
+    def verifier(source, speaker, memory_type, relationships):
+        discovered.extend(relationships)
+        return [
+            {
+                "index": index,
+                "verdict": "supported",
+                "evidence_quote": evidence,
+                "reason": "The source explicitly expresses the relationship.",
+            }
+            for index, _ in enumerate(relationships)
+        ]
+
+    result = MemoryIntegrityEngine(
+        relationship_discoverer=discoverer,
+        relationship_verifier=verifier,
+    ).process(
+        {
+            "memory_type": "personal",
+            "content": "The user prefers dark mode when using applications.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Dark Mode", "type": "Concept"},
+                {"name": "Applications", "type": "Concept"},
+            ],
+            "relationships": [{
+                "subject": "User",
+                "predicate": "PREFERS",
+                "object": "Dark Mode",
+            }],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues, result.issues
+    assert {
+        "subject": "Dark Mode",
+        "predicate": "PREFERRED_WHEN_USING",
+        "object": "Applications",
+    } in result.memory["relationships"]
+    assert len(discovered) == 2
