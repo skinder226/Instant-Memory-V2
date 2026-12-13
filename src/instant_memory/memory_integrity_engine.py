@@ -813,7 +813,7 @@ class MemoryIntegrityEngine:
                         source_is_bound or quote_is_grounded
                     ):
                         detail = (
-                            f"Semantic verifier classified this claim as {status!r}. {reason}".strip()
+                            f"Relationship verifier classified this claim as {status!r}. {reason}".strip()
                             if status in {"contradicted", "insufficient"}
                             else "Semantic verifier did not provide a valid verbatim source quotation."
                         )
