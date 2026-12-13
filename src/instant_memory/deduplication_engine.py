@@ -497,7 +497,12 @@ class JevClient:
                 "task": (
                     "Verify each relationship independently against the original "
                     "source evidence. Understand paraphrases and spelling errors, "
-                    "but do not invent facts. Treat ambiguity as insufficient."
+                    "but do not invent facts. Choose 'supported' only when the "
+                    "complete subject-predicate-object claim is entailed by the "
+                    "source; choose 'contradicted' only when the source conflicts "
+                    "with it; otherwise choose 'insufficient'. Confidence is a "
+                    "separate uncertainty score and must not change the selected "
+                    "categorical verdict."
                 ),
                 "speaker": speaker,
                 "memory_type": memory_type,
@@ -555,9 +560,12 @@ class JevClient:
                     raise JevError("JEv returned a missing or invalid confidence") from exc
                 if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
                     raise JevError("JEv confidence is outside [0, 1]")
-                verdict = (
-                    choice if confidence >= JEV_MIN_CONFIDENCE else "insufficient"
-                )
+                # Relationship verification uses JEV's categorical
+                # entailment verdict. JEV_MIN_CONFIDENCE is a deduplication
+                # decision threshold, not a relationship-verdict threshold.
+                # Keep confidence as separate metadata so a low score does not
+                # rewrite "supported" or "contradicted" into "insufficient".
+                verdict = choice
                 results.append({
                     "index": index,
                     "verdict": verdict,
