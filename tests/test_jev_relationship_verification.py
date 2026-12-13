@@ -98,6 +98,60 @@ def test_jev_relationship_choice_is_not_overridden_by_low_confidence(
     assert result[0]["confidence"] == 0.33
 
 
+def test_low_confidence_supported_jev_verdicts_allow_source_entailed_relationships(
+    monkeypatch,
+):
+    from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
+
+    evidence = "I prefer dark mode when using applications."
+    relationships = [
+        {"subject": "User", "predicate": "PREFERS", "object": "Dark Mode"},
+        {
+            "subject": "Dark Mode",
+            "predicate": "PREFERRED_WHEN_USING",
+            "object": "Applications",
+        },
+        {"subject": "User", "predicate": "USES", "object": "Applications"},
+    ]
+
+    def fake_post(_url, **_kwargs):
+        return FakeResponse({
+            "answers": {
+                f"relationship_{index}": {
+                    "choice": "supported",
+                    "confidence": confidence,
+                }
+                for index, confidence in enumerate((0.33, 0.35, 0.38))
+            }
+        })
+
+    monkeypatch.setattr(
+        "instant_memory.deduplication_engine.requests.post",
+        fake_post,
+    )
+    client = JevClient("test-key")
+    result = MemoryIntegrityEngine(
+        relationship_verifier=client.verify_relationships
+    ).process(
+        {
+            "memory_type": "personal",
+            "content": "The user prefers dark mode when using applications.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Dark Mode", "type": "Concept"},
+                {"name": "Applications", "type": "Concept"},
+            ],
+            "relationships": relationships,
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues, result.issues
+    assert result.memory["relationships"] == relationships
+
+
 def test_jev_malformed_response_is_verifier_failure(monkeypatch):
     monkeypatch.setattr(
         "instant_memory.deduplication_engine.requests.post",
