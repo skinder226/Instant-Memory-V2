@@ -129,9 +129,16 @@ class MemoryIntegrityEngine:
         EvidenceRule(
             "explicit_user_preference", ("personal",),
             (
-                r"\b(?:i|the user)\s+(?:like|likes|love|loves|prefer|prefers|enjoy|enjoys)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=\s+(?:but|however|although|whereas)\b|[,.!?;]|$)",
+                r"\b(?:i|the user)\s+(?:like|likes|love|loves|enjoy|enjoys)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=\s+(?:but|however|although|whereas|when|while|if)\b|[,.!?;]|$)",
             ),
             "User", "Person", "LIKES",
+        ),
+        EvidenceRule(
+            "explicit_user_preference", ("personal",),
+            (
+                r"\b(?:i|the user)\s+(?:prefer|prefers)\s+(?P<value>[A-Z][\w.+# -]{0,50}?)(?=\s+(?:but|however|although|whereas|when|while|if)\b|[,.!?;]|$)",
+            ),
+            "User", "Person", "PREFERS",
         ),
         EvidenceRule(
             "explicit_user_dislike", ("personal",),
