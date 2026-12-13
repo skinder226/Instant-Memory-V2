@@ -285,6 +285,10 @@ class MemoryIntegrityEngine:
         self._repair_or_flag_relationship_endpoints(
             entities, relationships, support_text, speaker, repairs, issues
         )
+        # Freeze relationship ordering before generating JEV issue paths. The
+        # correction loop relies on relationships[n] referring to this exact
+        # list, including dynamically discovered edges.
+        self._deduplicate_relationships(relationships, repairs)
         self._check_relationship_evidence(
             relationships, support_text, speaker, metadata, repairs, issues,
             memory_type=str(document.get("memory_type", "")),
