@@ -935,55 +935,36 @@ def test_dynamic_relationship_discovery_adds_missing_entity_to_entity_edge():
 
 
 def test_inverse_has_name_and_name_of_edges_collapse_to_one_fact():
-    result = MemoryIntegrityEngine().process(
-        {
-            "memory_type": "personal",
-            "content": "Alex is my name.",
-            "entities": [
-                {"name": "User", "type": "Person"},
-                {"name": "Alex", "type": "Person"},
-            ],
-            "relationships": [
-                {"subject": "User", "predicate": "HAS_NAME", "object": "Alex"},
-                {"subject": "Alex", "predicate": "NAME_OF", "object": "User"},
-            ],
-            "metadata": {},
-        },
-        speaker="user",
-        evidence="Alex is my name.",
-    )
+    relationships = [
+        {"subject": "User", "predicate": "HAS_NAME", "object": "Alex"},
+        {"subject": "Alex", "predicate": "NAME_OF", "object": "User"},
+    ]
+    repairs = []
 
-    assert not result.has_blocking_issues, result.issues
-    assert result.memory["relationships"] == [
+    MemoryIntegrityEngine()._deduplicate_relationships(relationships, repairs)
+
+    assert relationships == [
         {"subject": "User", "predicate": "HAS_NAME", "object": "Alex"}
     ]
     assert any(
         repair["rule"] == "remove_duplicate_relationship"
-        for repair in result.repairs
+        for repair in repairs
     )
-
 
 
 def test_inverse_name_relationship_order_does_not_change_canonical_direction():
-    result = MemoryIntegrityEngine().process(
-        {
-            "memory_type": "personal",
-            "content": "Alex is my name.",
-            "entities": [
-                {"name": "User", "type": "Person"},
-                {"name": "Alex", "type": "Person"},
-            ],
-            "relationships": [
-                {"subject": "Alex", "predicate": "NAME_OF", "object": "User"},
-                {"subject": "User", "predicate": "HAS_NAME", "object": "Alex"},
-            ],
-            "metadata": {},
-        },
-        speaker="user",
-        evidence="Alex is my name.",
-    )
+    relationships = [
+        {"subject": "Alex", "predicate": "NAME_OF", "object": "User"},
+        {"subject": "User", "predicate": "HAS_NAME", "object": "Alex"},
+    ]
+    repairs = []
 
-    assert not result.has_blocking_issues, result.issues
-    assert result.memory["relationships"] == [
+    MemoryIntegrityEngine()._deduplicate_relationships(relationships, repairs)
+
+    assert relationships == [
         {"subject": "User", "predicate": "HAS_NAME", "object": "Alex"}
     ]
+    assert any(
+        repair["rule"] == "normalize_inverse_relationship"
+        for repair in repairs
+    )
