@@ -89,7 +89,7 @@ def verify_relationship_evidence(
             "by the supplied source evidence. This is semantic entailment, not keyword "
             "matching. Understand paraphrases, ordinary spelling and grammar errors, "
             "aliases, inflections, and equivalent wording. Do not infer a relation "
-            "merely because both entities occur in the text. Respect clause boundaries, "
+            "merely because both entities occur in the text. Interpret PREFERRED_WHEN_USING as: the subject is the item preferred in the explicitly stated context of using the object (for example, I prefer dark mode when using applications supports Dark Mode -PREFERRED_WHEN_USING-> Applications). Do not reverse that edge or turn it into a dependency. Respect clause boundaries, "
             "speaker, attribution, time, tense, modality, uncertainty, and negation. "
             "A claim is supported only when the source entails that exact relationship "
             "with the same polarity and relevant time scope. If contradicted, return "
