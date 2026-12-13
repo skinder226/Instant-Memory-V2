@@ -241,13 +241,50 @@ def _validate_memory_with_corrections(
         # original Groq extraction. Use that exact validated snapshot for the
         # correction prompt and preservation checks.
         rejected_memory = integrity_result.memory
+        previous_relationships = rejected_memory.get("relationships")
+        logger.warning(
+            "JEV rejected relationship(s) before correction: attempt=%s issues=%s relationships=%s",
+            correction_attempt + 1,
+            [
+                {
+                    "path": issue.get("path"),
+                    "code": issue.get("code"),
+                    "message": issue.get("message"),
+                }
+                for issue in unsupported
+            ],
+            [
+                {
+                    "index": index,
+                    "subject": item.get("subject"),
+                    "predicate": item.get("predicate"),
+                    "object": item.get("object"),
+                }
+                for index, item in enumerate(previous_relationships or [])
+                if isinstance(item, dict)
+            ],
+        )
         candidate = _correct_extracted_memory(
             original_input=original_input,
             rejected_memory=rejected_memory,
             verifier_feedback=unsupported,
             correction_attempt=correction_attempt + 1,
         )
-        previous_relationships = rejected_memory.get("relationships")
+        corrected_for_log = candidate.get("relationships")
+        logger.warning(
+            "Groq correction relationship output: attempt=%s relationships=%s",
+            correction_attempt + 1,
+            [
+                {
+                    "index": index,
+                    "subject": item.get("subject"),
+                    "predicate": item.get("predicate"),
+                    "object": item.get("object"),
+                }
+                for index, item in enumerate(corrected_for_log or [])
+                if isinstance(item, dict)
+            ],
+        )
         corrected_relationships = candidate.get("relationships")
         if (
             candidate.get("memory_type") != rejected_memory.get("memory_type")
