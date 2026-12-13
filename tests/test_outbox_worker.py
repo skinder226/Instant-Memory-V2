@@ -419,10 +419,13 @@ def test_graph_params_materialize_relationships_and_dependency_metadata():
             {"name": "Google", "type": "Organization"},
             {"name": "Backend Development", "type": "Concept"},
             {"name": "Python", "type": "ProgrammingLanguage"},
+            {"name": "Dark Mode", "type": "Concept"},
+            {"name": "Applications", "type": "Concept"},
         ],
         "relationships": [
             {"subject": "User", "predicate": "USES", "object": "C++"},
             {"subject": "User", "predicate": "USES_AT", "object": "Google"},
+            {"subject": "Dark Mode", "predicate": "PREFERRED_WHEN_USING", "object": "Applications"},
         ],
         "metadata": {
             "depends_on": {"Backend Development": "Python"},
@@ -438,6 +441,7 @@ def test_graph_params_materialize_relationships_and_dependency_metadata():
     assert ("user", "USES", "c++") in edges
     assert ("user", "USES_AT", "google") in edges
     assert ("backend development", "DEPENDS_ON", "python") in edges
+    assert ("dark mode", "PREFERRED_WHEN_USING", "applications") in edges
     assert json.loads(params["metadata_json"])["depends_on"] == {
         "Backend Development": "Python"
     }
