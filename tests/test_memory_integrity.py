@@ -849,7 +849,7 @@ def test_preference_uses_prefers_predicate_and_captures_only_preferred_item():
             "entities": [
                 {"name": "User", "type": "Person"},
                 {"name": "Dark Mode", "type": "Concept"},
-                {"name": "Application", "type": "Technology"},
+                {"name": "Applications", "type": "Concept"},
             ],
             "relationships": [{
                 "subject": "User",
