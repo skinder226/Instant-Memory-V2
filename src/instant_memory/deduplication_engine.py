@@ -2273,7 +2273,13 @@ class DeduplicationEngine:
                 and (
                     _is_explicit_correction(incoming.content)
                     or incoming.metadata.get("explicit_correction") is True
-                    or correction_scope_matches
+                    or re.search(
+                        r"\\b(?:my|the user's|user's)?\\s*"
+                        r"(?:name|birthday|birth date|pronouns|title|role|"
+                        r"home|address)\\s+(?:is|are)\\b",
+                        incoming.content,
+                        flags=re.IGNORECASE,
+                    )
                 )
             )
             incoming_reliability = incoming.source.reliability
