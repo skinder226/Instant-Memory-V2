@@ -425,3 +425,73 @@ def test_correction_cannot_bypass_jev_by_dropping_rejected_relationship(monkeypa
         )
 
     assert calls == {"verify": 1, "correct": 1}
+
+
+def test_correction_may_change_relationship_count_but_preserves_jev_approved_edges(monkeypatch):
+    from instant_memory import save_mem
+    from instant_memory.memory_integrity_engine import IntegrityResult
+
+    memory = {
+        "memory_type": "personal",
+        "content": "The user works at Google and uses Python for backend development.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Google", "type": "Organization"},
+            {"name": "Python", "type": "Technology"},
+            {"name": "Backend Development", "type": "Concept"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "WORKS_AT", "object": "Google"},
+            {"subject": "User", "predicate": "LIKES", "object": "Python"},
+        ],
+        "metadata": {},
+    }
+    corrected = {
+        **memory,
+        "relationships": [
+            {"subject": "User", "predicate": "WORKS_AT", "object": "Google"},
+            {"subject": "User", "predicate": "USES", "object": "Python"},
+            {
+                "subject": "User",
+                "predicate": "USES_FOR",
+                "object": "Backend Development",
+            },
+        ],
+    }
+    calls = {"verify": 0, "correct": 0}
+
+    class FakeEngine:
+        def process(self, candidate, *, speaker, evidence):
+            calls["verify"] += 1
+            assert evidence == "I work at Google and use Python for backend development."
+            if calls["verify"] == 1:
+                from instant_memory.memory_integrity_engine import IntegrityResult
+                return IntegrityResult(
+                    memory=candidate,
+                    issues=[{
+                        "code": "relationship_not_supported_by_evidence",
+                        "message": "The LIKES relation is not supported.",
+                        "path": "relationships[1]",
+                        "severity": "blocking",
+                    }],
+                )
+            return IntegrityResult(memory=candidate)
+
+    def fake_invoke(_messages):
+        calls["correct"] += 1
+        return type("Response", (), {"content": json.dumps(corrected)})()
+
+    monkeypatch.setattr(save_mem, "_integrity_engine", FakeEngine())
+    monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
+    monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
+
+    result = save_mem._validate_memory_with_corrections(
+        memory,
+        user_id="test-user",
+        speaker="user",
+        original_input="I work at Google and use Python for backend development.",
+    )
+
+    assert calls == {"verify": 2, "correct": 1}
+    assert result.memory["relationships"] == corrected["relationships"]
+    assert result.memory["metadata"]["integrity_correction_attempts"] == 1
