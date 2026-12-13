@@ -61,14 +61,24 @@ def test_jev_verifies_each_relationship_and_binds_original_evidence(monkeypatch)
     assert "relationship_0" in captured["payload"]["questions"]
 
 
-def test_jev_low_confidence_is_insufficient(monkeypatch):
+@pytest.mark.parametrize(
+    ("choice", "expected_verdict"),
+    [
+        ("supported", "supported"),
+        ("contradicted", "contradicted"),
+        ("insufficient", "insufficient"),
+    ],
+)
+def test_jev_relationship_choice_is_not_overridden_by_low_confidence(
+    monkeypatch, choice, expected_verdict
+):
     monkeypatch.setattr(
         "instant_memory.deduplication_engine.requests.post",
         lambda *_args, **_kwargs: FakeResponse({
             "answers": {
                 "relationship_0": {
-                    "choice": "supported",
-                    "confidence": 0.51,
+                    "choice": choice,
+                    "confidence": 0.33,
                 }
             }
         }),
@@ -84,7 +94,8 @@ def test_jev_low_confidence_is_insufficient(monkeypatch):
             "object": "Docker",
         }],
     )
-    assert result[0]["verdict"] == "insufficient"
+    assert result[0]["verdict"] == expected_verdict
+    assert result[0]["confidence"] == 0.33
 
 
 def test_jev_malformed_response_is_verifier_failure(monkeypatch):
