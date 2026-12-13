@@ -124,7 +124,7 @@ def _correct_extracted_memory(
     verifier_feedback: list[dict[str, Any]],
     correction_attempt: int,
 ) -> dict[str, Any]:
-    """Ask Groq to correct one rejected extraction using the original evidence."""
+    """Ask NVIDIA NIM to correct one rejected extraction using the original evidence."""
     messages = [
         (
             "system",
@@ -168,10 +168,10 @@ def _correct_extracted_memory(
     )
     start = cleaned.find("{")
     if start < 0:
-        raise ValueError("Groq correction did not return a JSON object.")
+        raise ValueError("NVIDIA NIM correction did not return a JSON object.")
     corrected, _ = json.JSONDecoder().raw_decode(cleaned[start:])
     if not isinstance(corrected, dict):
-        raise ValueError("Groq correction must return exactly one memory object.")
+        raise ValueError("NVIDIA NIM correction must return exactly one memory object.")
     return corrected
 
 
@@ -212,7 +212,7 @@ def _validate_memory_with_corrections(
                 if issue.get("code") in unavailable_codes
             )
             # Provider outages are infrastructure failures, not bad extraction.
-            # Never send them through the Groq correction loop.
+            # Never send them through the NVIDIA NIM correction loop.
             raise RelationshipVerificationUnavailable(details)
 
         unsupported = [
@@ -232,7 +232,7 @@ def _validate_memory_with_corrections(
                 for issue in unsupported
             )
             raise ValueError(
-                "Memory rejected after 2 Groq correction attempts; "
+                "Memory rejected after 2 NVIDIA NIM correction attempts; "
                 f"JEV still did not verify the extraction: {details}"
             )
 
@@ -272,7 +272,7 @@ def _validate_memory_with_corrections(
         )
         corrected_for_log = candidate.get("relationships")
         logger.warning(
-            "Groq correction relationship output: attempt=%s relationships=%s",
+            "NVIDIA NIM correction relationship output: attempt=%s relationships=%s",
             correction_attempt + 1,
             [
                 {
@@ -293,7 +293,7 @@ def _validate_memory_with_corrections(
             or (previous_relationships and not corrected_relationships)
         ):
             raise ValueError(
-                "Groq correction changed the memory type or removed every "
+                "NVIDIA NIM correction changed the memory type or removed every "
                 "relationship; the corrected extraction was rejected without saving."
             )
 
@@ -349,7 +349,7 @@ def _validate_memory_with_corrections(
         }
         if missing_supported:
             raise ValueError(
-                "Groq correction changed or removed a relationship that JEV "
+                "NVIDIA NIM correction changed or removed a relationship that JEV "
                 "had not rejected; the corrected extraction was rejected without saving."
             )
 
@@ -359,7 +359,7 @@ def _validate_memory_with_corrections(
         }
         if any(corrected_counts.get(key, 0) > 0 for key in unsupported_keys):
             raise ValueError(
-                "Groq correction retained a relationship that JEV had rejected; "
+                "NVIDIA NIM correction retained a relationship that JEV had rejected; "
                 "the corrected extraction was rejected without saving."
             )
         if not isinstance(candidate.get("source"), dict):
@@ -873,7 +873,7 @@ def extract_memories(
     *,
     speaker: str = "user",
 ) -> list[Any]:
-    """Extract structured memories using the configured Groq model."""
+    """Extract structured memories using the configured NVIDIA NIM model."""
     if speaker not in {"user", "assistant", "system"}:
         raise ValueError("speaker must be user, assistant, or system.")
     speaker_context = {
@@ -906,7 +906,7 @@ def extract_memories(
         raw_content, ensure_ascii=False, indent=2, default=str
     )
     logger.info(
-        "RAW GROQ EXTRACTION RESPONSE (before any post-processing):\n%s",
+        "RAW NVIDIA NIM EXTRACTION RESPONSE (before any post-processing):\n%s",
         raw_text,
     )
     text = str(raw_content).strip()
@@ -917,7 +917,7 @@ def extract_memories(
 
     parsed = json.loads(text)
     logger.info(
-        "RAW GROQ EXTRACTED MEMORIES (parsed JSON; before normalization, integrity, or deduplication):\n%s",
+        "RAW NVIDIA NIM EXTRACTED MEMORIES (parsed JSON; before normalization, integrity, or deduplication):\n%s",
         json.dumps(parsed, ensure_ascii=False, indent=2, default=str),
     )
     if not isinstance(parsed, list):
@@ -1032,7 +1032,7 @@ def _save_extracted_memories(
                     metadata["explicit_correction"] = True
 
             # Run deterministic integrity checks and JEV relationship
-            # verification. Groq correction is permitted only for explicit
+            # verification. NVIDIA NIM correction is permitted only for explicit
             # contradicted/insufficient JEV verdicts, never for JEV failures.
             validation_started = time.monotonic()
             logger.info(
