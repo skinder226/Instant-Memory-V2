@@ -241,3 +241,65 @@ def test_shared_employment_relation_does_not_make_extra_fact_a_duplicate():
 
     decision = decide_age(incoming, existing)
     assert decision.operation == "new", repr(decision)
+
+
+
+def make_name_memory(memory_id: str, content: str, relationships: list[dict]) -> MemorySchema:
+    entities = [{"name": "User", "type": "Person"}]
+    for relation in relationships:
+        for name in (relation["subject"], relation["object"]):
+            if name != "User" and not any(item["name"] == name for item in entities):
+                entities.append({"name": name, "type": "Person"})
+    return MemorySchema.model_validate({
+        "memory_id": memory_id,
+        "user_id": "name-test-user",
+        "memory_type": "personal",
+        "content": content,
+        "summary": content,
+        "category": "Personal Information",
+        "entities": entities,
+        "relationships": relationships,
+        "confidence": 0.99,
+        "importance": 0.7,
+        "stability": "stable",
+        "reusability": "high",
+    })
+
+
+def test_same_name_fact_with_alternate_same_endpoint_edge_is_duplicate():
+    existing = make_name_memory(
+        "name-existing",
+        "The user's name is Alex.",
+        [{"subject": "User", "predicate": "HAS_NAME", "object": "Alex"}],
+    )
+    incoming = make_name_memory(
+        "name-incoming",
+        "The user is Alex.",
+        [
+            {"subject": "User", "predicate": "HAS_NAME", "object": "Alex"},
+            {"subject": "User", "predicate": "IDENTICAL_TO", "object": "Alex"},
+        ],
+    )
+    decision = decide_age(incoming, existing)
+    assert decision.operation == "duplicate", repr(decision)
+
+
+def test_name_correction_does_not_mark_unrelated_preference_candidate():
+    incoming = make_name_memory(
+        "name-jordan",
+        "The user's name is Jordan.",
+        [{"subject": "User", "predicate": "HAS_NAME", "object": "Jordan"}],
+    )
+    existing = make_name_memory(
+        "dark-mode",
+        "The user prefers dark mode.",
+        [{"subject": "User", "predicate": "PREFERS", "object": "Dark Mode"}],
+    )
+    engine = object.__new__(DeduplicationEngine)
+    candidate = MemoryCandidate(
+        _record(existing.model_dump(mode="python")),
+        "regression-test",
+    )
+    record = engine._evaluate(incoming, [candidate]).records[0]
+    assert not record.correction_scope_matches
+    assert not record.explicit_correction
