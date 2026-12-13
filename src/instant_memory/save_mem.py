@@ -28,7 +28,7 @@ from rapidfuzz import fuzz
 from rich import print
 
 from .factories.memory_factory import MemoryFactory
-from .llm import Extractor
+from .llm import Extractor, discover_missing_relationships
 from .memory_service import (
     analyze_existing_memories,
     defer_invalid_review_answer,
@@ -108,7 +108,8 @@ def _verify_relationships_with_jev(
 
 
 _integrity_engine = MemoryIntegrityEngine(
-    relationship_verifier=_verify_relationships_with_jev
+    relationship_verifier=_verify_relationships_with_jev,
+    relationship_discoverer=discover_missing_relationships,
 )
 
 
