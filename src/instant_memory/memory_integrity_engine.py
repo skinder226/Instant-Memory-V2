@@ -1407,20 +1407,42 @@ class MemoryIntegrityEngine:
                 self._norm(subject),
             ) if inverse_predicate else None
 
-            if key in seen or (inverse_key is not None and inverse_key in seen):
+            if key in seen:
                 repairs.append(self._repair(
                     "remove_duplicate_relationship",
                     "relationships",
                     relation,
                     None,
-                    (
-                        "Removed a duplicate relationship with equivalent "
-                        "normalized direction."
-                    ),
+                    "Removed an exact normalized duplicate relationship.",
                     "",
                 ))
                 continue
-            seen.add(key)
+            if inverse_key is not None and inverse_key in seen:
+                # Prefer the HAS_X orientation regardless of extraction order.
+                if canonical_predicate.startswith("HAS_"):
+                    previous_index = seen.pop(inverse_key)
+                    previous = unique[previous_index]
+                    unique[previous_index] = relation
+                    seen[key] = previous_index
+                    repairs.append(self._repair(
+                        "normalize_inverse_relationship",
+                        "relationships",
+                        previous,
+                        relation,
+                        "Kept the canonical HAS_X direction for an inverse X_OF pair.",
+                        "",
+                    ))
+                else:
+                    repairs.append(self._repair(
+                        "remove_duplicate_relationship",
+                        "relationships",
+                        relation,
+                        None,
+                        "Removed an inverse duplicate; the canonical HAS_X direction already exists.",
+                        "",
+                    ))
+                continue
+            seen[key] = len(unique)
             unique.append(relation)
         relationships[:] = unique
 
