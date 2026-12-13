@@ -494,3 +494,87 @@ def test_correction_may_change_relationship_count_but_preserves_jev_approved_edg
     assert calls == {"verify": 2, "correct": 1}
     assert result.memory["relationships"] == corrected["relationships"]
     assert result.memory["metadata"]["integrity_correction_attempts"] == 1
+
+def test_correction_uses_expanded_relationship_list_for_dynamic_jev_indexes(monkeypatch):
+    from instant_memory import save_mem
+    from instant_memory.memory_integrity_engine import IntegrityResult
+
+    original = {
+        "memory_type": "personal",
+        "content": "The user prefers dark mode when using applications.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Dark Mode", "type": "Concept"},
+            {"name": "Applications", "type": "Concept"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "PREFERS",
+            "object": "Dark Mode",
+        }],
+        "metadata": {},
+    }
+    expanded = {
+        **original,
+        "relationships": [
+            {
+                "subject": "User",
+                "predicate": "PREFERS",
+                "object": "Dark Mode",
+            },
+            {
+                "subject": "Dark Mode",
+                "predicate": "PREFERRED_WHEN_USING",
+                "object": "Applications",
+            },
+            {
+                "subject": "Applications",
+                "predicate": "UNSUPPORTED_TEST_EDGE",
+                "object": "User",
+            },
+        ],
+    }
+    corrected = {
+        **expanded,
+        "relationships": expanded["relationships"][:2],
+    }
+    calls = {"verify": 0, "correct": 0}
+    correction_prompt = {}
+
+    class FakeEngine:
+        def process(self, candidate, *, speaker, evidence):
+            calls["verify"] += 1
+            assert evidence == "I prefer dark mode when using applications."
+            if calls["verify"] == 1:
+                return IntegrityResult(
+                    memory=expanded,
+                    issues=[{
+                        "code": "relationship_not_supported_by_evidence",
+                        "message": "The third relationship is unsupported.",
+                        "path": "relationships[2]",
+                        "severity": "blocking",
+                    }],
+                )
+            return IntegrityResult(memory=candidate)
+
+    def fake_invoke(messages):
+        calls["correct"] += 1
+        correction_prompt.update(json.loads(messages[1][1]))
+        return type("Response", (), {"content": json.dumps(corrected)})()
+
+    monkeypatch.setattr(save_mem, "_integrity_engine", FakeEngine())
+    monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
+    monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
+
+    result = save_mem._validate_memory_with_corrections(
+        original,
+        user_id="test-user",
+        speaker="user",
+        original_input="I prefer dark mode when using applications.",
+    )
+
+    assert calls == {"verify": 2, "correct": 1}
+    assert len(correction_prompt["rejected_extraction"]["relationships"]) == 3
+    assert result.memory["relationships"] == corrected["relationships"]
+    assert result.memory["metadata"]["integrity_correction_attempts"] == 1
+
