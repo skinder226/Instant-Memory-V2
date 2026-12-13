@@ -130,8 +130,17 @@ def test_low_confidence_supported_jev_verdicts_allow_source_entailed_relationshi
         fake_post,
     )
     client = JevClient("test-key")
+
+    def verify(evidence, speaker, memory_type, candidate_relationships):
+        return client.verify_relationships(
+            evidence=evidence,
+            speaker=speaker,
+            memory_type=memory_type,
+            relationships=candidate_relationships,
+        )
+
     result = MemoryIntegrityEngine(
-        relationship_verifier=client.verify_relationships
+        relationship_verifier=verify
     ).process(
         {
             "memory_type": "personal",
