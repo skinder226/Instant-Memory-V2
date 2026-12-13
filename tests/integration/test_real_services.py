@@ -946,8 +946,8 @@ def test_real_concurrent_duplicate_requests_create_one_memory(real_stack):
 
 
 def test_real_extraction_save_pipeline_and_outbox_sync(real_stack, monkeypatch):
-    if not os.getenv("GROQ_API_KEY"):
-        pytest.skip("BLOCKED: GROQ_API_KEY is unavailable for real extraction")
+    if not (os.getenv("Mem_llm_Api") or os.getenv("NVIDIA_API_KEY")):
+        pytest.skip("BLOCKED: Mem_llm_Api / NVIDIA_API_KEY is unavailable for real extraction")
 
     import instant_memory.config as config
     from instant_memory import save_mem
