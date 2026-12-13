@@ -1386,15 +1386,38 @@ class MemoryIntegrityEngine:
             if not all(isinstance(value, str) for value in (subject, predicate, obj)):
                 unique.append(relation)
                 continue
+            canonical_predicate = normalize_relationship_predicate(predicate)
             key = (
                 self._norm(subject),
-                normalize_relationship_predicate(predicate),
+                canonical_predicate,
                 self._norm(obj),
             )
-            if key in seen:
+
+            # Normalize compositional inverse forms generically:
+            # HAS_NAME <-> NAME_OF, HAS_CHILD <-> CHILD_OF, etc.
+            # This avoids storing the same directed fact twice in reverse.
+            inverse_predicate = None
+            if canonical_predicate.startswith("HAS_"):
+                inverse_predicate = canonical_predicate[4:] + "_OF"
+            elif canonical_predicate.endswith("_OF"):
+                inverse_predicate = "HAS_" + canonical_predicate[:-3]
+            inverse_key = (
+                self._norm(obj),
+                inverse_predicate,
+                self._norm(subject),
+            ) if inverse_predicate else None
+
+            if key in seen or (inverse_key is not None and inverse_key in seen):
                 repairs.append(self._repair(
-                    "remove_duplicate_relationship", "relationships", relation, None,
-                    "Removed an exact normalized duplicate relationship.", "",
+                    "remove_duplicate_relationship",
+                    "relationships",
+                    relation,
+                    None,
+                    (
+                        "Removed a duplicate relationship with equivalent "
+                        "normalized direction."
+                    ),
+                    "",
                 ))
                 continue
             seen.add(key)
