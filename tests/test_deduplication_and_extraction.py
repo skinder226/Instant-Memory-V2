@@ -94,8 +94,8 @@ def test_extraction_parses_json_array(monkeypatch, caplog):
     assert result[0]["content"] == "The user likes Python."
     assert "the type from meaning and context" in system_prompts[0].casefold()
     assert "The input was supplied by the user" in system_prompts[0]
-    assert "RAW GROQ EXTRACTION RESPONSE" in caplog.text
-    assert "RAW GROQ EXTRACTED MEMORIES" in caplog.text
+    assert "RAW NVIDIA NIM EXTRACTION RESPONSE" in caplog.text
+    assert "RAW NVIDIA NIM EXTRACTED MEMORIES" in caplog.text
     assert '"The user likes Python."' in caplog.text
 
 
