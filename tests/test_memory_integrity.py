@@ -838,3 +838,37 @@ def test_uses_at_relationship_is_supported_by_resolved_there_context():
         "predicate": "USES_AT",
         "object": "Google",
     } in result.memory["relationships"]
+
+
+def test_preference_uses_prefers_predicate_and_captures_only_preferred_item():
+    evidence = "I prefer dark mode when using applications."
+    result = _engine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user prefers dark mode when using applications.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Dark Mode", "type": "Concept"},
+                {"name": "Application", "type": "Technology"},
+            ],
+            "relationships": [{
+                "subject": "User",
+                "predicate": "PREFERS",
+                "object": "Dark Mode",
+            }],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues, result.issues
+    assert result.memory["relationships"] == [{
+        "subject": "User",
+        "predicate": "PREFERS",
+        "object": "Dark Mode",
+    }]
+    assert not any(
+        relation["predicate"] == "LIKES"
+        for relation in result.memory["relationships"]
+    )
