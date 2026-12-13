@@ -245,11 +245,11 @@ def _validate_memory_with_corrections(
             candidate.get("memory_type") != rejected_memory.get("memory_type")
             or not isinstance(previous_relationships, list)
             or not isinstance(corrected_relationships, list)
-            or len(corrected_relationships) != len(previous_relationships)
+            or (previous_relationships and not corrected_relationships)
         ):
             raise ValueError(
-                "Groq correction changed the memory type or relationship count; "
-                "the corrected extraction was rejected without saving."
+                "Groq correction changed the memory type or removed every "
+                "relationship; the corrected extraction was rejected without saving."
             )
 
         def relationship_key(item: Any) -> tuple[str, str, str]:
@@ -280,24 +280,39 @@ def _validate_memory_with_corrections(
                 "JEV returned a relationship issue path outside the extracted "
                 "relationship list; the verifier result was rejected without saving."
             )
-        if any(
-            relationship_key(previous_relationships[index])
-            != relationship_key(corrected_relationships[index])
-            for index in range(len(previous_relationships))
-            if index not in unsupported_indexes
-        ):
+
+        # Preserve every relationship JEV did not reject, independent of list
+        # order. Corrections may legitimately replace one rejected relation
+        # with zero, one, or several candidates; the next integrity/JEV pass
+        # validates every resulting relation before anything can be saved.
+        supported_counts: dict[tuple[str, str, str], int] = {}
+        for index, relationship in enumerate(previous_relationships):
+            if index in unsupported_indexes:
+                continue
+            key = relationship_key(relationship)
+            supported_counts[key] = supported_counts.get(key, 0) + 1
+
+        corrected_counts: dict[tuple[str, str, str], int] = {}
+        for relationship in corrected_relationships:
+            key = relationship_key(relationship)
+            corrected_counts[key] = corrected_counts.get(key, 0) + 1
+
+        missing_supported = {
+            key: count - corrected_counts.get(key, 0)
+            for key, count in supported_counts.items()
+            if corrected_counts.get(key, 0) < count
+        }
+        if missing_supported:
             raise ValueError(
-                "Groq correction changed a relationship that JEV had not rejected; "
-                "the corrected extraction was rejected without saving."
+                "Groq correction changed or removed a relationship that JEV "
+                "had not rejected; the corrected extraction was rejected without saving."
             )
+
         unsupported_keys = {
             relationship_key(previous_relationships[index])
             for index in unsupported_indexes
         }
-        corrected_keys = [
-            relationship_key(item) for item in corrected_relationships
-        ]
-        if any(corrected_keys.count(key) > 0 for key in unsupported_keys):
+        if any(corrected_counts.get(key, 0) > 0 for key in unsupported_keys):
             raise ValueError(
                 "Groq correction retained a relationship that JEV had rejected; "
                 "the corrected extraction was rejected without saving."
