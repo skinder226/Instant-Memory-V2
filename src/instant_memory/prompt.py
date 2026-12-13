@@ -192,7 +192,15 @@ NAMING AND PREDICATES:
 - Use canonical predicates in UPPER_SNAKE_CASE. For employment, always use
   exactly "WORKS_AT" (past or present; the timespan carries the period).
   Other canonical names: "HAS_NAME", "HAS_AGE", "LIVES_IN", "LOCATED_IN",
-  "USES", "USES_AT". Do not invent a new spelling for the same meaning.
+  "USES", "USES_AT", "PREFERRED_WHEN_USING". Do not invent a new spelling
+  for the same meaning.
+- For an explicit preference usage condition, preserve BOTH edges:
+  "I prefer dark mode when using applications" produces
+  User -PREFERS-> Dark Mode and
+  Dark Mode -PREFERRED_WHEN_USING-> Applications.
+  The contextual edge starts at the preferred item, not User. This is
+  context, not metadata.depends_on. Only create it when the source explicitly
+  states the "when/while using X" condition.
 - For an explicit age statement about the user, always create a HAS_AGE
   relationship. Example: "My age is 19" produces
   {"subject": "User", "predicate": "HAS_AGE", "object": "19"} and the
