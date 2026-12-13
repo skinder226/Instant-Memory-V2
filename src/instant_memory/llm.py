@@ -1,8 +1,7 @@
-"""Lazy Groq model initialization.
+"""Lazy NVIDIA NIM model initialization for memory extraction.
 
-Importing the save pipeline must not require a configured API key. The key is
-validated only when extraction is actually invoked, which keeps tests,
-maintenance commands, and non-extraction workflows importable.
+The provider is OpenAI-compatible. Importing the save pipeline does not require
+an API key; credentials are checked only when an LLM request is made.
 """
 from __future__ import annotations
 
@@ -14,33 +13,59 @@ from threading import Lock
 from typing import Any
 
 from dotenv import load_dotenv
-from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 
 load_dotenv()
 
 
 class LazyExtractor:
+    """Thread-safe, lazily initialized NVIDIA NIM chat model."""
+
+    DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
+
     def __init__(self) -> None:
-        self._model: ChatGroq | None = None
+        self._model: ChatOpenAI | None = None
         self._lock = Lock()
 
-    def _get_model(self) -> ChatGroq:
+    def _get_model(self) -> ChatOpenAI:
         if self._model is not None:
             return self._model
         with self._lock:
             if self._model is not None:
                 return self._model
-            api_key = os.getenv("GROQ_API_KEY")
+
+            # Keep the requested project-specific key name. NVIDIA_API_KEY is
+            # accepted as a conventional fallback, but Groq credentials are
+            # never used for this provider.
+            api_key = os.getenv("Mem_llm_Api") or os.getenv("NVIDIA_API_KEY")
             if not api_key:
                 raise RuntimeError(
-                    "GROQ_API_KEY is required to extract memories. "
-                    "Set it in your environment before calling extract_memories()."
+                    "Mem_llm_Api is required for NVIDIA NIM memory extraction. "
+                    "Set Mem_llm_Api in your .env file or environment."
                 )
-            self._model = ChatGroq(
-                model="openai/gpt-oss-120b",
+
+            model_name = (
+                os.getenv("MEM_LLM_MODEL") or self.DEFAULT_MODEL
+            ).strip()
+            base_url = (
+                os.getenv("MEM_LLM_BASE_URL") or self.DEFAULT_BASE_URL
+            ).strip()
+
+            self._model = ChatOpenAI(
+                model=model_name,
                 api_key=api_key,
+                base_url=base_url,
                 temperature=0.0,
-                
+                timeout=float(os.getenv("MEM_LLM_TIMEOUT_SECONDS", "90")),
+                max_retries=2,
+                # NVIDIA documents JSON mode for Nemotron 3.5 Lightning.
+                # Thinking is disabled so reasoning tokens cannot consume the
+                # output budget or appear before the JSON payload.
+                model_kwargs={"response_format": {"type": "json_object"}},
+                extra_body={
+                    "chat_template_kwargs": {"enable_thinking": False}
+                },
             )
         return self._model
 
