@@ -303,3 +303,25 @@ def test_name_correction_does_not_mark_unrelated_preference_candidate():
     record = engine._evaluate(incoming, [candidate]).records[0]
     assert not record.correction_scope_matches
     assert not record.explicit_correction
+
+
+
+def test_explicit_name_value_statement_is_scoped_to_matching_candidate():
+    incoming = make_name_memory(
+        "name-jordan",
+        "My name is Jordan.",
+        [{"subject": "User", "predicate": "HAS_NAME", "object": "Jordan"}],
+    )
+    existing = make_name_memory(
+        "name-alex",
+        "The user's name is Alex.",
+        [{"subject": "User", "predicate": "HAS_NAME", "object": "Alex"}],
+    )
+    engine = object.__new__(DeduplicationEngine)
+    candidate = MemoryCandidate(
+        _record(existing.model_dump(mode="python")),
+        "regression-test",
+    )
+    record = engine._evaluate(incoming, [candidate]).records[0]
+    assert record.correction_scope_matches
+    assert record.explicit_correction
