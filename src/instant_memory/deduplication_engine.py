@@ -2198,12 +2198,37 @@ class DeduplicationEngine:
                         break
                     unmatched_existing.pop(match_index)
 
+            # Derive identity from validated propositions, not optional
+            # extractor metadata. Additional edges over the same endpoints
+            # can be alternate articulations of a single-valued fact.
+            shared_relationships = incoming_relationships & existing_relationships
+            shared_endpoint_pairs = {
+                (subject, obj) for subject, _predicate, obj in shared_relationships
+            }
+            same_single_value_fact = any(
+                predicate in _SINGLE_VALUE_PREDICATES
+                for _subject, predicate, _obj in shared_relationships
+            )
+            extra_edges_restate_same_fact = all(
+                (subject, obj) in shared_endpoint_pairs
+                for subject, _predicate, obj in (
+                    incoming_relationships - existing_relationships
+                )
+            )
+            relationship_identity_match = bool(
+                same_single_value_fact
+                and extra_edges_restate_same_fact
+                and shared_relationships
+            )
+
             identity_match = (
                 fingerprint_match
                 or (
                     same_normalized_content
                     and not periods_differ
                 )
+                or same_relationship_fact
+                or relationship_identity_match
                 or incoming_period_is_contained
                 or (
                     employment_identity_match
@@ -2220,22 +2245,36 @@ class DeduplicationEngine:
 
             
             
+            # A correction is candidate-specific: the incoming and existing
+            # memories must address the same subject/predicate slot and assert
+            # different values. Do not mark unrelated candidates as corrections.
+            existing_slots = {
+                (
+                    _normalise_entity(str(relation.get("subject", ""))),
+                    self._canonical_predicate(str(relation.get("predicate", ""))),
+                    _normalise_entity(str(relation.get("object", ""))),
+                )
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            }
             correction_scope_matches = any(
                 self._canonical_predicate(relation.predicate)
                 in _SINGLE_VALUE_PREDICATES
-                and re.search(
-                    r"\b(?:my|the user's|user's)?\s*"
-                    r"(?:name|birthday|birth date|pronouns|title|role|"
-                    r"home|address)\s+(?:is|are)\b",
-                    incoming.content,
-                    flags=re.IGNORECASE,
+                and any(
+                    subject == _normalise_entity(relation.subject)
+                    and predicate == self._canonical_predicate(relation.predicate)
+                    and obj != _normalise_entity(relation.object)
+                    for subject, predicate, obj in existing_slots
                 )
                 for relation in incoming.relationships
             )
-            explicit_correction = (
-                _is_explicit_correction(incoming.content)
-                or incoming.metadata.get("explicit_correction") is True
-                or correction_scope_matches
+            explicit_correction = bool(
+                correction_scope_matches
+                and (
+                    _is_explicit_correction(incoming.content)
+                    or incoming.metadata.get("explicit_correction") is True
+                    or correction_scope_matches
+                )
             )
             incoming_reliability = incoming.source.reliability
             existing_source = other.raw.get("source") or {}
