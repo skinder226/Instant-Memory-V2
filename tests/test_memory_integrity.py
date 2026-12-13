@@ -863,11 +863,18 @@ def test_preference_uses_prefers_predicate_and_captures_only_preferred_item():
     )
 
     assert not result.has_blocking_issues, result.issues
-    assert result.memory["relationships"] == [{
-        "subject": "User",
-        "predicate": "PREFERS",
-        "object": "Dark Mode",
-    }]
+    assert result.memory["relationships"] == [
+        {
+            "subject": "User",
+            "predicate": "PREFERS",
+            "object": "Dark Mode",
+        },
+        {
+            "subject": "Dark Mode",
+            "predicate": "PREFERRED_WHEN_USING",
+            "object": "Application",
+        },
+    ]
     assert not any(
         relation["predicate"] == "LIKES"
         for relation in result.memory["relationships"]
