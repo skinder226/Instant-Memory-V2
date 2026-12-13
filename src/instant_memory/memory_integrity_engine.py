@@ -171,6 +171,9 @@ class MemoryIntegrityEngine:
         "SERVES_AS": (r"\bserves?\s+as\b",),
         "LIKES": (r"\b(?:like|likes|love|loves|enjoy|enjoys)\b",),
         "PREFERS": (r"\b(?:prefer|prefers)\b",),
+        "PREFERRED_WHEN_USING": (
+            r"\b(?:when|while)\s+(?:(?:i|the user)\s+)?(?:am\s+)?using\b",
+        ),
         "IS_A": (r"\bis\s+(?:a|an)\b", r"\bare\s+(?:a|an)\b"),
         "IS_NOT_A": (r"\b(?:is not|isn't)\s+(?:a|an)\b",),
         "LOCATED_IN": (r"\b(?:located|based)\s+in\b", r"\bin\b", r"\bat\b"),
