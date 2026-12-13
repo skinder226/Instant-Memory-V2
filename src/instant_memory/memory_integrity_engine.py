@@ -384,10 +384,10 @@ class MemoryIntegrityEngine:
         # This is context, not a dependency.
         if memory_type == "personal" and speaker == "user":
             contextual_preference = re.search(
-                r"\\b(?:i|the user)\\s+prefers?\\s+"
-                r"(?P<preferred>[A-Za-z][A-Za-z0-9_.+# -]{0,50}?)\\s+"
-                r"(?:when|while)\\s+(?:(?:i|the user)\\s+)?"
-                r"(?:am\\s+)?using\\s+"
+                r"\b(?:i|the user)\s+prefers?\s+"
+                r"(?P<preferred>[A-Za-z][A-Za-z0-9_.+# -]{0,50}?)\s+"
+                r"(?:when|while)\s+(?:(?:i|the user)\s+)?"
+                r"(?:am\s+)?using\s+"
                 r"(?P<context>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
                 evidence,
                 re.IGNORECASE,
