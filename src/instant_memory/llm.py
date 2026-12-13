@@ -159,3 +159,95 @@ def verify_relationship_evidence(
         "Relationship evidence verification failed after 3 attempts: "
         f"{type(last_error).__name__}: {last_error}"
     ) from last_error
+
+
+def discover_missing_relationships(
+    evidence: str,
+    speaker: str,
+    memory_type: str,
+    entities: list[dict[str, Any]],
+    existing_relationships: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Discover explicit but omitted edges between already-extracted entities.
+
+    This proposes edges only. The integrity engine subsequently verifies every
+    proposed edge against the original evidence before persistence.
+    """
+    if not evidence.strip() or len(entities) < 2:
+        return []
+    payload = {
+        "source_evidence": evidence,
+        "speaker": speaker,
+        "memory_type": memory_type,
+        "entities": entities,
+        "existing_relationships": existing_relationships,
+    }
+    messages = [
+        ("system",
+         "You are a relationship-completion extractor for a memory knowledge graph. "
+         "Find every additional direct subject-predicate-object relationship that is "
+         "EXPLICITLY expressed by the source but missing from existing_relationships. "
+         "This applies to all memory types and any meaningful predicate; do not use "
+         "a fixed predicate vocabulary. Consider contextual, temporal, causal, "
+         "participation, ownership, preference, usage, and entity-to-entity links. "
+         "Do not create an edge merely because entities co-occur or because a relation "
+         "is plausible from world knowledge. Preserve grammatical actor, direction, "
+         "negation, attribution, modality, tense, and clause boundaries. Do not attach "
+         "everything to the speaker. Use only exact entity names supplied in entities "
+         "as endpoints; do not invent or rename entities. Do not repeat existing edges. "
+         "Return ONLY JSON in this shape: "
+         '{"relationships":[{"subject":"exact entity name","predicate":"CANONICAL_UPPER_SNAKE_CASE","object":"exact entity name"}]}. '
+         "If no additional relationship is directly supported, return an empty array."),
+        ("human", json.dumps(payload, ensure_ascii=False)),
+    ]
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = Extractor.invoke(messages)
+            content = response.content if hasattr(response, "content") else response
+            if isinstance(content, list):
+                content = "".join(
+                    item.get("text", "") if isinstance(item, dict) else str(item)
+                    for item in content
+                )
+            if not isinstance(content, str):
+                raise ValueError("Relationship discovery returned non-text output.")
+            cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.I)
+            start = cleaned.find("{")
+            if start < 0:
+                raise ValueError("Relationship discovery returned no JSON object.")
+            decoded, _ = json.JSONDecoder().raw_decode(cleaned[start:])
+            proposed = decoded.get("relationships") if isinstance(decoded, dict) else None
+            if not isinstance(proposed, list):
+                raise ValueError("Relationship discovery response has no relationships array.")
+            allowed = {str(item.get("name", "")).casefold(): item.get("name")
+                       for item in entities if isinstance(item, dict) and item.get("name")}
+            existing = {
+                (str(r.get("subject", "")).casefold(),
+                 str(r.get("predicate", "")).upper(),
+                 str(r.get("object", "")).casefold())
+                for r in existing_relationships if isinstance(r, dict)
+            }
+            result = []
+            seen = set(existing)
+            for item in proposed:
+                if not isinstance(item, dict) or set(item) != {"subject", "predicate", "object"}:
+                    raise ValueError("Relationship discovery returned an invalid relationship shape.")
+                subject = allowed.get(str(item["subject"]).casefold())
+                obj = allowed.get(str(item["object"]).casefold())
+                predicate = str(item["predicate"]).strip().upper()
+                if not subject or not obj or not re.fullmatch(r"[A-Z][A-Z0-9_]*", predicate):
+                    raise ValueError("Relationship discovery used an unknown endpoint or invalid predicate.")
+                key = (subject.casefold(), predicate, obj.casefold())
+                if key not in seen:
+                    seen.add(key)
+                    result.append({"subject": subject, "predicate": predicate, "object": obj})
+            return result
+        except Exception as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(0.5 * (2 ** attempt))
+    raise RuntimeError(
+        "Dynamic relationship discovery failed after 3 attempts: "
+        f"{type(last_error).__name__}: {last_error}"
+    ) from last_error
