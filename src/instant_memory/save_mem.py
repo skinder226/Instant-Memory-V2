@@ -236,7 +236,11 @@ def _validate_memory_with_corrections(
                 f"JEV still did not verify the extraction: {details}"
             )
 
-        rejected_memory = candidate
+        # JEV issue paths index the integrity engine's expanded, normalized
+        # relationship list (including dynamically discovered edges), not the
+        # original Groq extraction. Use that exact validated snapshot for the
+        # correction prompt and preservation checks.
+        rejected_memory = integrity_result.memory
         candidate = _correct_extracted_memory(
             original_input=original_input,
             rejected_memory=rejected_memory,
