@@ -2238,6 +2238,7 @@ class DeduplicationEngine:
 
             identity = 1.0 if (
                 identity_match
+                and not mergeable_periods
                 and not periods_are_distinct
                 and not temporal_information_mismatches
                 and not contradiction.detected
