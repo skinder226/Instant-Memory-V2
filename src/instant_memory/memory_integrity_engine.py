@@ -1374,7 +1374,10 @@ class MemoryIntegrityEngine:
         entities[:] = unique
 
     def _deduplicate_relationships(self, relationships, repairs):
-        seen = set()
+        # Map normalized relationship keys to their position in `unique`.
+        # A dict is required because inverse normalization may replace an
+        # earlier edge regardless of which orientation appeared first.
+        seen = {}
         unique = []
         for relation in relationships:
             if not isinstance(relation, dict):
