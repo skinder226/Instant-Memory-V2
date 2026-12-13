@@ -419,10 +419,6 @@ class MemoryIntegrityEngine:
                     rule_evidence,
                 ))
 
-        # Preserve an explicitly stated usage context for a preference.
-        # The contextual edge starts at the preferred item, not at User.
-        # This is context, not a dependency.
-        if memory_type == "personal" and speaker == "user":
             # Generic semantic copula: "X is a Y". Both endpoint strings must be
         # present in the source; no relation is inferred from entity co-occurrence.
         if memory_type == "semantic":
