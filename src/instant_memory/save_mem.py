@@ -201,15 +201,18 @@ def _validate_memory_with_corrections(
                 metadata["integrity_correction_attempts"] = correction_attempt
             return integrity_result
 
-        if any(
-            issue.get("code") == "relationship_verification_unavailable"
-            for issue in blocking
-        ):
+        unavailable_codes = {
+            "relationship_verification_unavailable",
+            "relationship_discovery_unavailable",
+        }
+        if any(issue.get("code") in unavailable_codes for issue in blocking):
             details = "; ".join(
-                issue.get("message", "JEV verification unavailable")
+                issue.get("message", "Relationship discovery or verification unavailable")
                 for issue in blocking
-                if issue.get("code") == "relationship_verification_unavailable"
+                if issue.get("code") in unavailable_codes
             )
+            # Provider outages are infrastructure failures, not bad extraction.
+            # Never send them through the Groq correction loop.
             raise RelationshipVerificationUnavailable(details)
 
         unsupported = [
