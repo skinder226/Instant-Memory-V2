@@ -416,7 +416,7 @@ def test_correction_cannot_bypass_jev_by_dropping_rejected_relationship(monkeypa
     monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
     monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
 
-    with pytest.raises(ValueError, match="changed the memory type or relationship count"):
+    with pytest.raises(ValueError, match="removed every relationship"):
         save_mem._validate_memory_with_corrections(
             memory,
             user_id="test-user",
@@ -465,7 +465,6 @@ def test_correction_may_change_relationship_count_but_preserves_jev_approved_edg
             calls["verify"] += 1
             assert evidence == "I work at Google and use Python for backend development."
             if calls["verify"] == 1:
-                from instant_memory.memory_integrity_engine import IntegrityResult
                 return IntegrityResult(
                     memory=candidate,
                     issues=[{
