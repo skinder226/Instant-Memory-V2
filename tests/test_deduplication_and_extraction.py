@@ -1495,7 +1495,7 @@ def test_groq_correction_cannot_rewrite_a_jev_supported_relationship(monkeypatch
         lambda **_kwargs: corrected,
     )
 
-    with pytest.raises(ValueError, match="changed a relationship that JEV had not rejected"):
+    with pytest.raises(ValueError, match="changed or removed a relationship that JEV had not rejected"):
         save_mem_module._validate_memory_with_corrections(
             original,
             user_id="correction-regression-user",
