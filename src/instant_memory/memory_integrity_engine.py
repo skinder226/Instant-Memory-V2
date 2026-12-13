@@ -379,6 +379,48 @@ class MemoryIntegrityEngine:
                     rule_evidence,
                 ))
 
+        # Preserve an explicitly stated usage context for a preference.
+        # The contextual edge starts at the preferred item, not at User.
+        # This is context, not a dependency.
+        if memory_type == "personal" and speaker == "user":
+            contextual_preference = re.search(
+                r"\\b(?:i|the user)\\s+prefers?\\s+"
+                r"(?P<preferred>[A-Za-z][A-Za-z0-9_.+# -]{0,50}?)\\s+"
+                r"(?:when|while)\\s+(?:(?:i|the user)\\s+)?"
+                r"(?:am\\s+)?using\\s+"
+                r"(?P<context>[A-Za-z][A-Za-z0-9 _.-]{1,50}?)(?=[,.!?;]|$)",
+                evidence,
+                re.IGNORECASE,
+            )
+            if contextual_preference:
+                preferred = contextual_preference.group("preferred").strip()
+                context = contextual_preference.group("context").strip()
+                if self._mentioned(preferred, memory_content) and self._mentioned(context, memory_content):
+                    preferred_entity = self._find_entity(entities, preferred)
+                    context_entity = self._find_entity(entities, context)
+                    if preferred_entity and context_entity:
+                        expected_context = {
+                            "subject": preferred_entity["name"],
+                            "predicate": "PREFERRED_WHEN_USING",
+                            "object": context_entity["name"],
+                        }
+                        if not any(
+                            isinstance(rel, dict)
+                            and self._norm(rel.get("subject")) == self._norm(expected_context["subject"])
+                            and normalize_relationship_predicate(str(rel.get("predicate", ""))) == expected_context["predicate"]
+                            and self._norm(rel.get("object")) == self._norm(expected_context["object"])
+                            for rel in relationships
+                        ):
+                            relationships.append(expected_context)
+                            repairs.append(self._repair(
+                                "explicit_preference_usage_context",
+                                "relationships",
+                                None,
+                                expected_context,
+                                "Connected the preferred item to the explicitly stated usage context.",
+                                rule_evidence,
+                            ))
+
         # Generic semantic copula: "X is a Y". Both endpoint strings must be
         # present in the source; no relation is inferred from entity co-occurrence.
         if memory_type == "semantic":
