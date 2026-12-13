@@ -1469,10 +1469,10 @@ def test_groq_correction_cannot_rewrite_a_jev_supported_relationship(monkeypatch
     }
     corrected = {
         **original,
-        "content": "The user works at Google and uses C++ there.",
+        "content": "The user works at Google and likes C++.",
         "relationships": [
             {"subject": "User", "predicate": "WORKS_AT", "object": "Google"},
-            {"subject": "User", "predicate": "USES", "object": "C++"},
+            {"subject": "User", "predicate": "LIKES", "object": "C++"},
         ],
     }
     blocking_result = SimpleNamespace(
