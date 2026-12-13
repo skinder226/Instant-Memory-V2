@@ -872,7 +872,7 @@ def test_preference_uses_prefers_predicate_and_captures_only_preferred_item():
         {
             "subject": "Dark Mode",
             "predicate": "PREFERRED_WHEN_USING",
-            "object": "Application",
+            "object": "Applications",
         },
     ]
     assert not any(
