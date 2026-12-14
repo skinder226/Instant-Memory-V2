@@ -99,6 +99,38 @@ def test_extraction_parses_json_array(monkeypatch, caplog):
     assert '"The user likes Python."' in caplog.text
 
 
+def test_extraction_unwraps_json_object_memories_envelope(monkeypatch):
+    payload = {"memories": [extracted("The user prefers dark mode.")]}
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps(payload))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I prefer dark mode.")
+
+    assert len(result) == 1
+    assert result[0]["content"] == "The user prefers dark mode."
+
+
+def test_extraction_accepts_single_memory_object_from_json_mode(monkeypatch):
+    payload = extracted("The user prefers dark mode.")
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps(payload))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I prefer dark mode.")
+
+    assert len(result) == 1
+    assert result[0]["content"] == "The user prefers dark mode."
+
+
 def test_extraction_uses_agent_speaker_context_without_type_argument(monkeypatch):
     payload = [extracted("The assistant deployed the service.")]
     system_prompts = []
