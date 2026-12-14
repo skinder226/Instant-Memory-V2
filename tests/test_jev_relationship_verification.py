@@ -355,7 +355,7 @@ def test_correction_loop_stops_after_two_attempts(monkeypatch):
     monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
     monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
 
-    with pytest.raises(ValueError, match="after 2 Groq correction attempts"):
+    with pytest.raises(ValueError, match="after 2 NVIDIA NIM correction attempts"):
         save_mem._validate_memory_with_corrections(
             memory,
             user_id="test-user",
