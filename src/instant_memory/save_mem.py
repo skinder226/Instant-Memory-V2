@@ -27,6 +27,8 @@ from dotenv import load_dotenv
 from rapidfuzz import fuzz
 from rich import print
 
+from .diagnostics import timed_stage
+
 from .factories.memory_factory import MemoryFactory
 from .llm import Extractor, discover_missing_relationships
 from .memory_service import (
@@ -88,12 +90,13 @@ def _verify_relationships_with_jev(
         memory_type, len(relationships), timeout,
     )
     try:
-        result = client.verify_relationships(
-            evidence=evidence,
-            speaker=speaker,
-            memory_type=memory_type,
-            relationships=relationships,
-        )
+        with timed_stage("JEv relationship verification", detail=f"{len(relationships)} relationship(s)"):
+            result = client.verify_relationships(
+                evidence=evidence,
+                speaker=speaker,
+                memory_type=memory_type,
+                relationships=relationships,
+            )
     except Exception:
         logger.exception(
             "JEV verification failed after %.2fs (memory_type=%s).",
@@ -1040,12 +1043,13 @@ def _save_extracted_memories(
                 memory.get("memory_type"),
                 len(memory.get("relationships") or []),
             )
-            integrity_result = _validate_memory_with_corrections(
-                memory,
-                user_id=user_id.strip(),
-                speaker=speaker,
-                original_input=user_input,
-            )
+            with timed_stage("Integrity validation", detail=f"type={memory.get('memory_type')}"):
+                integrity_result = _validate_memory_with_corrections(
+                    memory,
+                    user_id=user_id.strip(),
+                    speaker=speaker,
+                    original_input=user_input,
+                )
             logger.info(
                 "Integrity validation completed: memory_type=%s ms=%d",
                 memory.get("memory_type"),
@@ -1311,7 +1315,8 @@ def save_memory(
 
     extraction_started = time.monotonic()
     logger.info("Extraction started: speaker=%s input_chars=%d", speaker, len(user_input))
-    extracted = extract_memories(user_input, speaker=speaker)
+    with timed_stage("Memory extraction", detail=f"{len(user_input)} input characters"):
+        extracted = extract_memories(user_input, speaker=speaker)
     logger.info(
         "Extraction completed: memories=%d ms=%d",
         len(extracted), int((time.monotonic() - extraction_started) * 1000),
