@@ -9,7 +9,10 @@ validate against the application's memory schema exactly.
 0. OUTPUT CONTRACT (NON-NEGOTIABLE)
 ==================================================
 
-- Return ONLY a valid JSON array. If nothing is worth remembering, return [].
+- Return ONLY a valid JSON object with exactly one top-level key:
+  {"memories": [ ... ]}. If nothing is worth remembering, return
+  {"memories": []}. Every item in the memories array is one complete memory
+  object following the schema below.
 - Every item has EXACTLY these top-level keys and no others:
   memory_type, content, summary, category, entities, relationships,
   timespan, confidence, importance, stability, reusability, source,
@@ -618,7 +621,7 @@ requests per minute."):
 
 Check every memory against this list and fix it before returning:
 
-- Is the output a bare JSON array with no text around it?
+- Is the output a JSON object containing a memories array, with no text around it?
 - Does each item have exactly the 16 top-level keys and no extras?
 - Are memory_id, user_id, and validity absent?
 - Is memory_type one of: personal, semantic, episodic, procedural,
