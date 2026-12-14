@@ -873,6 +873,58 @@ def test_preference_uses_prefers_predicate_without_deterministic_context_edge():
         for relation in result.memory["relationships"]
     )
 
+def test_discovery_receives_source_supported_entities_missing_from_extraction():
+    evidence = "I like using dark themes in my applications."
+    discovery_inputs = []
+
+    def discoverer(source, speaker, memory_type, entities, existing):
+        discovery_inputs.append({item["name"] for item in entities})
+        assert source == evidence
+        assert speaker == "user"
+        assert memory_type == "personal"
+        assert "Dark Themes" in {item["name"] for item in entities}
+        return []
+
+    def verifier(source, speaker, memory_type, relationships):
+        return [{
+            "index": index,
+            "verdict": "supported",
+            "evidence_quote": evidence,
+            "reason": "The source supports the extracted preference.",
+        } for index, _ in enumerate(relationships)]
+
+    result = MemoryIntegrityEngine(
+        relationship_discoverer=discoverer,
+        relationship_verifier=verifier,
+    ).process(
+        {
+            "memory_type": "personal",
+            "content": "The user likes using dark themes in applications.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Applications", "type": "Concept"},
+            ],
+            "relationships": [{
+                "subject": "User",
+                "predicate": "LIKES",
+                "object": "Dark Themes",
+            }],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert discovery_inputs
+    assert not result.has_blocking_issues, result.issues
+    assert {"name": "Dark Themes", "type": "Concept"} in result.memory["entities"]
+    assert result.memory["relationships"] == [{
+        "subject": "User",
+        "predicate": "LIKES",
+        "object": "Dark Themes",
+    }]
+
+
 def test_dynamic_relationship_discovery_adds_missing_entity_to_entity_edge():
     evidence = "I prefer dark mode when using applications."
     discovered = []
