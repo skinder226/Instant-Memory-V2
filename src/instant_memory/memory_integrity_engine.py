@@ -701,6 +701,16 @@ class MemoryIntegrityEngine:
                     if subject_norm in {"user", "the user"} and speaker == "user":
                         if any(re.search(alias, left, re.IGNORECASE) for alias in aliases):
                             return True
+                        # Users sometimes write preference statements as
+                        # shorthand, omitting the first-person subject:
+                        # "prefer light mode" means "I prefer light mode".
+                        # Accept only a clause-initial "prefer" predicate;
+                        # do not infer an omitted actor for arbitrary verbs.
+                        if (
+                            not left.strip()
+                            and re.match(r"\\s*prefer(?:s)?\\b", clause, re.IGNORECASE)
+                        ):
+                            return True
                     elif subject_norm in {"assistant", "the assistant"} and speaker == "assistant":
                         if any(re.search(alias, left, re.IGNORECASE) for alias in aliases):
                             return True
