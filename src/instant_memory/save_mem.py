@@ -923,8 +923,18 @@ def extract_memories(
         "RAW NVIDIA NIM EXTRACTED MEMORIES (parsed JSON; before normalization, integrity, or deduplication):\n%s",
         json.dumps(parsed, ensure_ascii=False, indent=2, default=str),
     )
-    if not isinstance(parsed, list):
-        raise ValueError("Memory extractor must return a JSON array.")
+    # ChatOpenAI's JSON-object mode requires an object at the top level.
+    # Prefer the explicit {"memories": [...]} envelope, while accepting the
+    # legacy array and a single memory object for provider/model compatibility.
+    if isinstance(parsed, dict) and isinstance(parsed.get("memories"), list):
+        parsed = parsed["memories"]
+    elif isinstance(parsed, dict) and "memory_type" in parsed:
+        parsed = [parsed]
+    elif not isinstance(parsed, list):
+        raise ValueError(
+            "Memory extractor must return a memory object, a memories array, "
+            "or a JSON array."
+        )
     parsed = _preserve_explicit_user_usage_qualifier(
         parsed,
         user_input,
