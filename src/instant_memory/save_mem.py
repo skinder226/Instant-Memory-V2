@@ -932,8 +932,8 @@ def extract_memories(
         parsed = [parsed]
     elif not isinstance(parsed, list):
         raise ValueError(
-            "Memory extractor must return a memory object, a memories array, "
-            "or a JSON array."
+            "Memory extractor must return a JSON array, a memories envelope, "
+            "or a single memory object."
         )
     parsed = _preserve_explicit_user_usage_qualifier(
         parsed,
