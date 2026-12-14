@@ -708,7 +708,7 @@ class MemoryIntegrityEngine:
                         # do not infer an omitted actor for arbitrary verbs.
                         if (
                             not left.strip()
-                            and re.match(r"\\s*prefer(?:s)?\\b", clause, re.IGNORECASE)
+                            and re.match(r"\s*prefer(?:s)?\b", clause, re.IGNORECASE)
                         ):
                             return True
                     elif subject_norm in {"assistant", "the assistant"} and speaker == "assistant":
