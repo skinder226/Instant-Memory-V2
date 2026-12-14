@@ -9,6 +9,7 @@ from typing import Iterator
 
 from rich import print
 from rich.table import Table
+from rich.text import Text
 
 _OUTPUT_LOCK = threading.Lock()
 
@@ -23,7 +24,7 @@ def _render(stage: str, status: str, elapsed: float, detail: str = "") -> None:
     table.add_row(
         datetime.now().astimezone().strftime("%H:%M:%S"),
         stage,
-        status,
+        Text.from_markup(status),
         f"{elapsed:.1f}s",
         detail,
     )
