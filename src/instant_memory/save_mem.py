@@ -1240,7 +1240,8 @@ def _save_extracted_memories(
                 "Persistence/deduplication started: memory_id=%s",
                 document.get("memory_id"),
             )
-            outcome = save_memory_to_engine(document)
+            with timed_stage("Deduplication and MongoDB persistence", detail=f"memory_id={document.get('memory_id')}"):
+                outcome = save_memory_to_engine(document)
             logger.info(
                 "Persistence/deduplication completed: memory_id=%s ms=%d",
                 document.get("memory_id"),
