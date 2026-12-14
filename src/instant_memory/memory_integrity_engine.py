@@ -250,6 +250,12 @@ class MemoryIntegrityEngine:
         self._inspect_entities(entities, issues, repairs)
         self._inspect_relationships(relationships, issues, repairs)
         self._apply_evidence_rules(document, entities, relationships, speaker, support_text, repairs)
+        # Resolve source-supported endpoints on extractor-provided edges before
+        # dynamic discovery. Discovery is deliberately restricted to known
+        # entities, so an omitted entity endpoint must be repaired first.
+        self._repair_or_flag_relationship_endpoints(
+            entities, relationships, support_text, speaker, repairs, issues
+        )
         if self._relationship_discoverer is not None and support_text and len(entities) >= 2:
             try:
                 proposed = self._relationship_discoverer(
