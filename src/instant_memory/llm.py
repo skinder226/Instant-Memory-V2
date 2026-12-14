@@ -15,6 +15,8 @@ from typing import Any
 from dotenv import load_dotenv
 from langchain_openai import ChatOpenAI
 
+from .diagnostics import timed_stage
+
 load_dotenv()
 
 
@@ -57,8 +59,10 @@ class LazyExtractor:
                 api_key=api_key,
                 base_url=base_url,
                 temperature=0.0,
-                timeout=float(os.getenv("MEM_LLM_TIMEOUT_SECONDS", "90")),
-                max_retries=2,
+                timeout=float(os.getenv("MEM_LLM_TIMEOUT_SECONDS", "45")),
+                # Retry policy lives in the bounded verification/discovery loops
+                # below. SDK retries here would multiply those attempts.
+                max_retries=0,
                 # NVIDIA documents JSON mode for Nemotron 3.5 Lightning.
                 # Thinking is disabled so reasoning tokens cannot consume the
                 # output budget or appear before the JSON payload.
@@ -70,7 +74,9 @@ class LazyExtractor:
         return self._model
 
     def invoke(self, messages: Any, **kwargs: Any) -> Any:
-        return self._get_model().invoke(messages, **kwargs)
+        model = self._get_model()
+        with timed_stage("NVIDIA NIM request", detail="Waiting for model response"):
+            return model.invoke(messages, **kwargs)
 
 
 Extractor = LazyExtractor()
