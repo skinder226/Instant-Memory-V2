@@ -607,6 +607,35 @@ def test_active_first_person_usage_cannot_be_rewritten_as_resource_world_fact(
     )
 
 
+def test_clause_initial_preference_shorthand_uses_user_as_implicit_subject():
+    evidence = "prefer light mode when using applications."
+    result = _engine().process(
+        {
+            "memory_type": "personal",
+            "content": "The user prefers light mode when using applications.",
+            "entities": [
+                {"name": "User", "type": "Person"},
+                {"name": "Light Mode", "type": "Concept"},
+                {"name": "Applications", "type": "Concept"},
+            ],
+            "relationships": [
+                {"subject": "User", "predicate": "PREFERS", "object": "Light Mode"},
+            ],
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
+    )
+
+    assert not result.has_blocking_issues, result.issues
+    assert any(
+        relation["subject"] == "User"
+        and relation["predicate"] == "PREFERS"
+        and relation["object"] == "Light Mode"
+        for relation in result.memory["relationships"]
+    )
+
+
 def test_user_usage_purpose_relations_keep_user_as_subject():
     evidence = "I use Python for backend development."
     result = _engine().process(
