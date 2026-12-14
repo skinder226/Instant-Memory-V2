@@ -26,7 +26,7 @@ validate against the application's memory schema exactly.
   stability = "unknown" and procedural status = "unknown").
 - Numbers must be JSON numbers, order values must be integers, booleans must
   be true or false.
-- No Markdown, no explanations, no text outside the JSON array.
+- No Markdown, no explanations, no text outside the JSON object.
 
 ==================================================
 1. MEMORY CLASSIFICATION
