@@ -1773,9 +1773,23 @@ class DeduplicationEngine:
 
         try:
             incoming_terms = _tokens(memory.content + " " + memory.summary)
-            cursor = self.memories.find(query).sort("updated_at", -1).limit(
-                self.candidate_limit * 3
-            )
+            cursor = self.memories.find(query)
+            # PyMongo cursors accept sort(key, direction), while lightweight
+            # in-memory adapters and test doubles may return ordinary lists,
+            # whose sort() has a different signature. Keep both adapters valid.
+            if isinstance(cursor, list):
+                cursor = sorted(
+                    cursor,
+                    key=lambda document: document.get("updated_at") or datetime.min.replace(
+                        tzinfo=timezone.utc
+                    ),
+                    reverse=True,
+                )
+                cursor = cursor[: self.candidate_limit * 3]
+            else:
+                cursor = cursor.sort("updated_at", -1).limit(
+                    self.candidate_limit * 3
+                )
             for document in cursor:
                 candidate = _record(document)
                 candidate_terms = _tokens(candidate.content + " " + candidate.summary)
