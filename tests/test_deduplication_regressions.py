@@ -139,8 +139,8 @@ def test_inverse_edge_paraphrase_is_escalated_for_semantic_decision():
         "LIKED_BY",
         "User",
     )
-    existing.metadata = {}
-    incoming.metadata = {}
+    existing = existing.model_copy(update={"metadata": {}})
+    incoming = incoming.model_copy(update={"metadata": {}})
     candidate = MemoryCandidate(
         _record(existing.model_dump(mode="python")),
         "entity",
