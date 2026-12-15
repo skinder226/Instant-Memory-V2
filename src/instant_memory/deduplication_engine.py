@@ -329,13 +329,23 @@ class JevClient:
             "model": self.model,
             "state": {
                 "task": (
-                    "Compare the incoming memory with the candidate memories. "
-                    "Respect explicit time periods: non-overlapping periods are "
-                        "separate facts that may coexist. Compare conflict type, "
-                        "explicit corrections, source reliability, timestamps, "
-                        "validity and confidence. Never overwrite on uncertain "
-                        "evidence; keep both for automatic conservative "
-                        "resolution. Never invent ids."
+                    "Compare the incoming memory with the candidate memories as "
+                    "propositions, not as exact graph-edge strings. The same "
+                    "proposition may be expressed with reversed subject/object "
+                    "orientation or a different but semantically equivalent "
+                    "predicate. Compare the meaning of the complete claims, "
+                    "including entities, roles, polarity, attribution, modality "
+                    "and time scope; do not require identical predicate labels "
+                    "or edge direction. Shared entities alone are not proof of "
+                    "identity: distinct claims about the same entity must "
+                    "coexist. Treat genuinely equivalent paraphrases as already "
+                    "represented, while preserving additional claims and "
+                    "contradictions. Respect explicit time periods: non-overlapping "
+                    "periods are separate facts that may coexist. Compare conflict "
+                    "type, explicit corrections, source reliability, timestamps, "
+                    "validity and confidence. Never overwrite on uncertain "
+                    "evidence; keep both for automatic conservative resolution. "
+                    "Never invent ids."
                 ),
                 "incoming_memory": dict(incoming),
                 "candidate_memories": candidate_memories,
@@ -2435,11 +2445,33 @@ class DeduplicationEngine:
                 for relation in other.raw.get("relationships", [])
                 if isinstance(relation, Mapping)
             }
+            # Subject-only comparison misclassifies inverse graph encodings.
+            # Shared unordered endpoints make the pair eligible for semantic
+            # comparison; they do not themselves prove proposition identity.
+            incoming_endpoint_pairs = {
+                frozenset((
+                    _normalise_entity(relation.subject),
+                    _normalise_entity(relation.object),
+                ))
+                for relation in incoming.relationships
+            }
+            existing_endpoint_pairs = {
+                frozenset((
+                    _normalise_entity(str(relation.get("subject", ""))),
+                    _normalise_entity(str(relation.get("object", ""))),
+                ))
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            }
+            shared_endpoint_pair = bool(
+                incoming_endpoint_pairs & existing_endpoint_pairs
+            )
             distinct_propositions = bool(
                 typed_relation == "generic"
                 and incoming_subjects
                 and existing_subjects
                 and incoming_subjects.isdisjoint(existing_subjects)
+                and not shared_endpoint_pair
                 and not same_normalized_content
             )
             if distinct_propositions:
