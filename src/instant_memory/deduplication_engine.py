@@ -2115,6 +2115,20 @@ class DeduplicationEngine:
                 for relation in other.raw.get("relationships", [])
                 if isinstance(relation, Mapping)
             }
+            incoming_endpoint_pairs = {
+                frozenset((
+                    _normalise_entity(relation.subject),
+                    _normalise_entity(relation.object),
+                ))
+                for relation in incoming.relationships
+            }
+            existing_endpoint_pairs = {
+                frozenset((subject, obj))
+                for subject, _predicate, obj in existing_relationships
+            }
+            shared_endpoint_pair = bool(
+                incoming_endpoint_pairs & existing_endpoint_pairs
+            )
             incoming_subjects = {value[0] for value in incoming_relationships}
             existing_subjects = {value[0] for value in existing_relationships}
             incoming_predicates = {value[1] for value in incoming_relationships}
@@ -2161,6 +2175,7 @@ class DeduplicationEngine:
                 same_fact_key
                 or bool(incoming_metadata_terms & other_metadata_terms)
                 or relationship_score >= 0.80
+                or (shared_endpoint_pair and semantic >= 0.35)
                 or content_extension
                 or complementary_relationships
                 or (
@@ -2448,24 +2463,6 @@ class DeduplicationEngine:
             # Subject-only comparison misclassifies inverse graph encodings.
             # Shared unordered endpoints make the pair eligible for semantic
             # comparison; they do not themselves prove proposition identity.
-            incoming_endpoint_pairs = {
-                frozenset((
-                    _normalise_entity(relation.subject),
-                    _normalise_entity(relation.object),
-                ))
-                for relation in incoming.relationships
-            }
-            existing_endpoint_pairs = {
-                frozenset((
-                    _normalise_entity(str(relation.get("subject", ""))),
-                    _normalise_entity(str(relation.get("object", ""))),
-                ))
-                for relation in other.raw.get("relationships", [])
-                if isinstance(relation, Mapping)
-            }
-            shared_endpoint_pair = bool(
-                incoming_endpoint_pairs & existing_endpoint_pairs
-            )
             distinct_propositions = bool(
                 typed_relation == "generic"
                 and incoming_subjects
