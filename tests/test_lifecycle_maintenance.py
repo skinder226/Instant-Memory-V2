@@ -694,7 +694,8 @@ def test_candidate_sources_are_queried_independently_at_their_limit():
 
     engine._find_candidates(incoming)
 
-    assert len(engine.memories.find_queries) == 4
+    # Fingerprint, metadata, entity, relationship, and structural lookups.
+    assert len(engine.memories.find_queries) == 5
     assert engine.pinecone.called
     assert engine.neo4j.calls[0]["user_id"] == incoming.user_id
     assert engine.neo4j.calls[0]["limit"] == 1
