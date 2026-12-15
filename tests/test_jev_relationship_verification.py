@@ -61,6 +61,43 @@ def test_jev_verifies_each_relationship_and_binds_original_evidence(monkeypatch)
     assert "relationship_0" in captured["payload"]["questions"]
 
 
+def test_jev_is_instructed_to_check_relationships_as_a_consistent_set(monkeypatch):
+    captured = {}
+
+    def fake_post(_url, **kwargs):
+        captured["payload"] = kwargs["json"]
+        return FakeResponse({
+            "answers": {
+                "relationship_0": {"choice": "supported", "confidence": 0.95},
+                "relationship_1": {"choice": "contradicted", "confidence": 0.94},
+            }
+        })
+
+    monkeypatch.setattr(
+        "instant_memory.deduplication_engine.requests.post",
+        fake_post,
+    )
+    result = JevClient("test-key").verify_relationships(
+        evidence=(
+            "My preference has changed; I now prefer dark mode instead of light mode."
+        ),
+        speaker="user",
+        memory_type="personal",
+        relationships=[
+            {"subject": "User", "predicate": "PREFERS", "object": "Dark Mode"},
+            {"subject": "User", "predicate": "PREFERS", "object": "Light Mode"},
+        ],
+    )
+
+    task = captured["payload"]["state"]["task"]
+    assert "complete relationship set" in task
+    assert "explicit correction" in task
+    assert "replaces or excludes" in task
+    assert [item["verdict"] for item in result] == [
+        "supported", "contradicted"
+    ]
+
+
 @pytest.mark.parametrize(
     ("choice", "expected_verdict"),
     [
