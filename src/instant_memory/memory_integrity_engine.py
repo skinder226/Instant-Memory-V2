@@ -731,35 +731,11 @@ class MemoryIntegrityEngine:
     ) -> None:
         original_polarity = metadata.get("polarity")
 
-        # Enforce grammatical attribution deterministically BEFORE asking JEV.
-        # A model verdict must never turn an object in an active-voice sentence
-        # into the subject/actor of a new general-purpose claim.
-        for index, relation in enumerate(relationships):
-            if not isinstance(relation, dict) or not evidence:
-                continue
-            predicate = normalize_relationship_predicate(
-                str(relation.get("predicate", ""))
-            )
-            cues = self._PREDICATE_CUES.get(predicate)
-            if cues is None:
-                continue
-            subject = str(relation.get("subject", "")).strip()
-            # If the source uses a paraphrase outside our deterministic
-            # cue vocabulary, leave semantic interpretation to JEV. When a
-            # cue is present, enforce its grammatical actor position.
-            if not any(
-                re.search(cue, evidence, re.IGNORECASE) for cue in cues
-            ):
-                continue
-            if not self._subject_is_clause_actor(
-                subject, evidence, cues, speaker
-            ):
-                issues.append(self._issue(
-                    "relationship_subject_not_source_actor",
-                    f"Relationship subject {subject!r} is mentioned in the source but is not expressed as the actor/subject of the matching predicate. Preserve the source's grammatical attribution.",
-                    f"relationships[{index}].subject",
-                    "blocking",
-                ))
+        # Subject/actor attribution is evaluated by the semantic verifier below.
+        # A local predicate/cue vocabulary cannot safely handle ellipsis,
+        # imperatives, passive voice, pro-drop languages, or paraphrases across
+        # all memory types. Keep source text and speaker in verifier input
+        # rather than rejecting claims through a narrow lexical heuristic.
         if self._relationship_verifier is not None and evidence and relationships:
             try:
                 verifier_input = [item for item in relationships if isinstance(item, dict)]
