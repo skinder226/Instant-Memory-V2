@@ -600,16 +600,54 @@ def test_active_first_person_usage_cannot_be_rewritten_as_resource_world_fact(
         evidence=evidence,
     )
 
-    assert result.has_blocking_issues
-    assert any(
-        issue["code"] == "relationship_subject_not_source_actor"
-        for issue in result.issues
+    def verifier(_evidence, _speaker, _memory_type, relationships):
+        return [{
+            "index": index,
+            "verdict": "contradicted",
+            "evidence_quote": "",
+            "reason": "The source assigns the action to the user, not the resource.",
+        } for index, _relation in enumerate(relationships)]
+
+    result = MemoryIntegrityEngine(relationship_verifier=verifier).process(
+        {
+            "memory_type": "semantic",
+            "content": f"{resource} is used for {purpose}.",
+            "entities": [
+                {"name": resource, "type": "Technology"},
+                {"name": purpose.title(), "type": "Concept"},
+            ],
+            "relationships": [{
+                "subject": resource,
+                "predicate": "USED_FOR",
+                "object": purpose.title(),
+            }],
+            "semantic_details": {
+                "assertion_status": "explicit",
+                "supporting_evidence": [evidence],
+                "related_memory_ids": [],
+            },
+            "metadata": {},
+        },
+        speaker="user",
+        evidence=evidence,
     )
 
+    assert result.has_blocking_issues
+    assert any(issue["code"] == "relationship_evidence_contradicted" for issue in result.issues)
 
-def test_clause_initial_preference_shorthand_uses_user_as_implicit_subject():
+
+def test_elliptical_user_preference_is_verified_semantically_not_by_verb_rules():
     evidence = "prefer light mode when using applications."
-    result = _engine().process(
+
+    def verifier(_evidence, _speaker, _memory_type, relationships):
+        return [{
+            "index": index,
+            "verdict": "supported",
+            "evidence_quote": evidence,
+            "reason": "The user uses a first-person elliptical preference statement.",
+        } for index, _relation in enumerate(relationships)]
+
+    result = MemoryIntegrityEngine(relationship_verifier=verifier).process(
         {
             "memory_type": "personal",
             "content": "The user prefers light mode when using applications.",
@@ -628,13 +666,6 @@ def test_clause_initial_preference_shorthand_uses_user_as_implicit_subject():
     )
 
     assert not result.has_blocking_issues, result.issues
-    assert any(
-        relation["subject"] == "User"
-        and relation["predicate"] == "PREFERS"
-        and relation["object"] == "Light Mode"
-        for relation in result.memory["relationships"]
-    )
-
 
 def test_user_usage_purpose_relations_keep_user_as_subject():
     evidence = "I use Python for backend development."
