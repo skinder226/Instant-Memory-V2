@@ -1645,6 +1645,60 @@ class DeduplicationEngine:
             except Exception as exc:
                 errors.append(f"metadata:{exc!r}")
 
+        # Entity-endpoint retrieval is deliberately independent of predicate
+        # direction. Paraphrases often encode the same proposition with inverse
+        # edges (for example User -> FAVORITE_LANGUAGE -> Python versus
+        # Python -> LIKED_BY -> User), so subject/predicate-only lookup misses
+        # candidates before semantic comparison can even run.
+        entity_names = {
+            entity.name.strip()
+            for entity in memory.entities
+            if isinstance(entity.name, str)
+            and entity.name.strip()
+            and _normalise_entity(entity.name) not in {
+                "user", "the user", "assistant", "the assistant"
+            }
+        }
+        for relation in memory.relationships:
+            for endpoint in (relation.subject, relation.object):
+                if (
+                    isinstance(endpoint, str)
+                    and endpoint.strip()
+                    and _normalise_entity(endpoint) not in {
+                        "user", "the user", "assistant", "the assistant"
+                    }
+                ):
+                    entity_names.add(endpoint.strip())
+        if entity_names:
+            try:
+                entity_patterns = [
+                    re.compile("^" + re.escape(name) + "$", re.IGNORECASE)
+                    for name in sorted(entity_names)
+                ]
+                for document in self.memories.find({
+                    "user_id": memory.user_id,
+                    "status": {"$ne": "archived"},
+                    "entities.name": {"$in": entity_patterns},
+                }).limit(self.candidate_limit):
+                    candidate = _record(document)
+                    existing_names = {
+                        _normalise_entity(str(entity.get("name", "")))
+                        for entity in candidate.raw.get("entities", [])
+                        if isinstance(entity, Mapping)
+                    }
+                    incoming_names = {
+                        _normalise_entity(name) for name in entity_names
+                    }
+                    overlap = len(existing_names & incoming_names) / max(
+                        1, len(existing_names | incoming_names)
+                    )
+                    add_candidate(
+                        "entity",
+                        MemoryCandidate(candidate, "entity", overlap),
+                    )
+            except Exception as exc:
+                errors.append(f"entity:{exc!r}")
+
         if memory.relationships:
             subject_names = {
                 _normalise(relation.subject)
@@ -1843,6 +1897,7 @@ class DeduplicationEngine:
             "fingerprint": "mongodb",
             "metadata": "mongodb",
             "relationship": "mongodb",
+            "entity": "mongodb",
             "structural": "mongodb",
             "vector": "pinecone",
             "graph": "neo4j",
@@ -1855,6 +1910,8 @@ class DeduplicationEngine:
                 return 0.72
             if candidate.source == "relationship":
                 return 0.78
+            if candidate.source == "entity":
+                return 0.68
             if candidate.source == "structural":
                 return min(0.75, max(0.0, candidate.score))
             if candidate.source == "vector":
