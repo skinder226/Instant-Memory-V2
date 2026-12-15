@@ -261,14 +261,41 @@ def discover_missing_relationships(
             }
             result = []
             seen = set(existing)
-            for item in proposed:
-                if not isinstance(item, dict) or set(item) != {"subject", "predicate", "object"}:
-                    raise ValueError("Relationship discovery returned an invalid relationship shape.")
-                subject = allowed.get(str(item["subject"]).casefold())
-                obj = allowed.get(str(item["object"]).casefold())
-                predicate = str(item["predicate"]).strip().upper()
+            for index, item in enumerate(proposed):
+                # Models may add evidence/confidence/explanation fields even
+                # when the requested triple is present. Those fields are not
+                # part of the graph edge and must not invalidate the whole
+                # discovery response.
+                if not isinstance(item, dict):
+                    raise ValueError(
+                        f"Relationship discovery item {index} is not an object."
+                    )
+                required = {"subject", "predicate", "object"}
+                if not required.issubset(item):
+                    missing = sorted(required.difference(item))
+                    raise ValueError(
+                        f"Relationship discovery item {index} is missing fields: {missing}."
+                    )
+
+                raw_subject = item.get("subject")
+                raw_object = item.get("object")
+                raw_predicate = item.get("predicate")
+                if not all(isinstance(value, str) and value.strip()
+                           for value in (raw_subject, raw_object, raw_predicate)):
+                    raise ValueError(
+                        f"Relationship discovery item {index} has an empty or non-text endpoint/predicate."
+                    )
+
+                subject = allowed.get(raw_subject.strip().casefold())
+                obj = allowed.get(raw_object.strip().casefold())
+                predicate = re.sub(
+                    r"[^A-Z0-9]+", "_", raw_predicate.strip().upper()
+                ).strip("_")
                 if not subject or not obj or not re.fullmatch(r"[A-Z][A-Z0-9_]*", predicate):
-                    raise ValueError("Relationship discovery used an unknown endpoint or invalid predicate.")
+                    raise ValueError(
+                        f"Relationship discovery item {index} used an unknown endpoint "
+                        "or invalid predicate."
+                    )
                 key = (subject.casefold(), predicate, obj.casefold())
                 if key not in seen:
                     seen.add(key)
