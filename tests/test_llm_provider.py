@@ -55,3 +55,74 @@ def test_lazy_extractor_requires_nvidia_key(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Mem_llm_Api"):
         LazyExtractor().invoke([("user", "Return JSON.")])
+
+
+
+def test_relationship_discovery_ignores_non_graph_metadata_fields(monkeypatch):
+    from types import SimpleNamespace
+
+    from instant_memory import llm
+
+    class FakeExtractor:
+        def invoke(self, messages):
+            return SimpleNamespace(content='''{
+                "relationships": [
+                    {
+                        "subject": "Dark Mode",
+                        "predicate": "contrasts with",
+                        "object": "Light Mode",
+                        "evidence": "dark mode instead of light mode",
+                        "confidence": 0.98,
+                        "explanation": "The source explicitly contrasts the two modes."
+                    }
+                ]
+            }''')
+
+    monkeypatch.setattr(llm, "Extractor", FakeExtractor())
+
+    relationships = llm.discover_missing_relationships(
+        evidence="My preference has changed; I now prefer dark mode instead of light mode.",
+        speaker="user",
+        memory_type="personal",
+        entities=[
+            {"name": "User", "type": "Person"},
+            {"name": "Dark Mode", "type": "Concept"},
+            {"name": "Light Mode", "type": "Concept"},
+        ],
+        existing_relationships=[
+            {"subject": "User", "predicate": "PREFERS", "object": "Dark Mode"}
+        ],
+    )
+
+    assert relationships == [
+        {
+            "subject": "Dark Mode",
+            "predicate": "CONTRASTS_WITH",
+            "object": "Light Mode",
+        }
+    ]
+
+
+def test_relationship_discovery_returns_empty_list_when_no_additional_edges(monkeypatch):
+    from types import SimpleNamespace
+
+    from instant_memory import llm
+
+    class FakeExtractor:
+        def invoke(self, messages):
+            return SimpleNamespace(content='{"relationships": []}')
+
+    monkeypatch.setattr(llm, "Extractor", FakeExtractor())
+
+    assert llm.discover_missing_relationships(
+        evidence="I prefer dark mode.",
+        speaker="user",
+        memory_type="personal",
+        entities=[
+            {"name": "User", "type": "Person"},
+            {"name": "Dark Mode", "type": "Concept"},
+        ],
+        existing_relationships=[
+            {"subject": "User", "predicate": "PREFERS", "object": "Dark Mode"}
+        ],
+    ) == []
