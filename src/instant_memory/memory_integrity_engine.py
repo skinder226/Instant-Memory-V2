@@ -670,54 +670,6 @@ class MemoryIntegrityEngine:
                     return True
         return False
 
-    def _subject_is_clause_actor(
-        self,
-        subject: str,
-        evidence: str,
-        cues: tuple[str, ...],
-        speaker: str,
-    ) -> bool:
-        """Require the relationship subject to occupy the source clause's actor position.
-
-        Entity co-occurrence is insufficient: in "I use Python for backend
-        development", Python is the object of USES, not the actor of USED_FOR.
-        Passive wording such as "Python is used for backend development"
-        still places Python before the predicate and remains valid.
-        """
-        if not subject or not evidence:
-            return False
-
-        subject_norm = self._norm(subject)
-        actor_aliases = {
-            "user": (r"\bi\b", r"\bme\b", r"\bmy\b", r"\bmyself\b", r"\bthe user\b"),
-            "assistant": (r"\bi\b", r"\bme\b", r"\bmy\b", r"\bmyself\b", r"\bthe assistant\b"),
-        }
-        aliases = actor_aliases.get(subject_norm, ())
-        for clause_match in re.finditer(r"[^.!?;]+", evidence):
-            clause = clause_match.group(0)
-            for cue in cues:
-                for cue_match in re.finditer(cue, clause, re.IGNORECASE):
-                    left = clause[:cue_match.start()]
-                    if subject_norm in {"user", "the user"} and speaker == "user":
-                        if any(re.search(alias, left, re.IGNORECASE) for alias in aliases):
-                            return True
-                        # Users sometimes write preference statements as
-                        # shorthand, omitting the first-person subject:
-                        # "prefer light mode" means "I prefer light mode".
-                        # Accept only a clause-initial "prefer" predicate;
-                        # do not infer an omitted actor for arbitrary verbs.
-                        if (
-                            not left.strip()
-                            and re.match(r"\s*prefer(?:s)?\b", clause, re.IGNORECASE)
-                        ):
-                            return True
-                    elif subject_norm in {"assistant", "the assistant"} and speaker == "assistant":
-                        if any(re.search(alias, left, re.IGNORECASE) for alias in aliases):
-                            return True
-                    elif self._mentioned(subject, left):
-                        return True
-        return False
-
     def _check_relationship_evidence(
         self,
         relationships: list[Any],
