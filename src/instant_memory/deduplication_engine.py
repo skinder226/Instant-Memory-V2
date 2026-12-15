@@ -1780,9 +1780,7 @@ class DeduplicationEngine:
             if isinstance(cursor, list):
                 cursor = sorted(
                     cursor,
-                    key=lambda document: document.get("updated_at") or datetime.min.replace(
-                        tzinfo=timezone.utc
-                    ),
+                    key=lambda document: str(document.get("updated_at") or ""),
                     reverse=True,
                 )
                 cursor = cursor[: self.candidate_limit * 3]
