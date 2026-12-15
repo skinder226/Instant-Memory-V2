@@ -495,13 +495,21 @@ class JevClient:
             "model": self.model,
             "state": {
                 "task": (
-                    "Verify each relationship independently against the original "
-                    "source evidence. Understand paraphrases and spelling errors, "
+                    "Evaluate the complete relationship set in the context of "
+                    "the original source evidence before assigning individual "
+                    "verdicts. Claims must preserve the source's polarity, "
+                    "attribution, modality, tense and time scope. Check contrast, "
+                    "negation, replacement and explicit correction across the "
+                    "whole set: two individually plausible claims must not both "
+                    "be marked supported when the source says one replaces or "
+                    "excludes the other. Do not treat entity co-occurrence as a "
+                    "relationship. Understand paraphrases and spelling errors, "
                     "but do not invent facts. Choose 'supported' only when the "
                     "complete subject-predicate-object claim is entailed by the "
-                    "source; choose 'contradicted' only when the source conflicts "
-                    "with it; otherwise choose 'insufficient'. Confidence is a "
-                    "separate uncertainty score and must not change the selected "
+                    "source in the context of all other claims; choose "
+                    "'contradicted' only when the source conflicts with it; "
+                    "otherwise choose 'insufficient'. Confidence is a separate "
+                    "uncertainty score and must not change the selected "
                     "categorical verdict."
                 ),
                 "speaker": speaker,
