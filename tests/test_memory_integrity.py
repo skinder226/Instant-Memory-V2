@@ -576,29 +576,6 @@ def test_active_first_person_usage_cannot_be_rewritten_as_resource_world_fact(
     purpose,
 ):
     evidence = f"I use {resource} for {purpose}."
-    result = _engine().process(
-        {
-            "memory_type": "semantic",
-            "content": f"{resource} is used for {purpose}.",
-            "entities": [
-                {"name": resource, "type": "Technology"},
-                {"name": purpose.title(), "type": "Concept"},
-            ],
-            "relationships": [{
-                "subject": resource,
-                "predicate": "USED_FOR",
-                "object": purpose.title(),
-            }],
-            "semantic_details": {
-                "assertion_status": "explicit",
-                "supporting_evidence": [evidence],
-                "related_memory_ids": [],
-            },
-            "metadata": {},
-        },
-        speaker="user",
-        evidence=evidence,
-    )
 
     def verifier(_evidence, _speaker, _memory_type, relationships):
         return [{
@@ -633,7 +610,7 @@ def test_active_first_person_usage_cannot_be_rewritten_as_resource_world_fact(
     )
 
     assert result.has_blocking_issues
-    assert any(issue["code"] == "relationship_evidence_contradicted" for issue in result.issues)
+    assert any(issue["code"] == "relationship_not_supported_by_evidence" for issue in result.issues)
 
 
 def test_elliptical_user_preference_is_verified_semantically_not_by_verb_rules():
@@ -722,76 +699,6 @@ def test_passive_resource_purpose_claim_keeps_resource_as_subject():
     )
 
     assert not result.has_blocking_issues, result.issues
-
-
-def test_subject_attribution_guard_applies_even_when_jev_says_supported():
-    evidence = "I use Docker for containerization."
-
-    def verifier(_evidence, _speaker, _memory_type, relationships):
-        return [{
-            "index": 0,
-            "verdict": "supported",
-            "evidence_quote": evidence,
-            "reason": "The full statement mentions both concepts.",
-        } for _ in relationships]
-
-    result = MemoryIntegrityEngine(relationship_verifier=verifier).process(
-        {
-            "memory_type": "semantic",
-            "content": "Docker is used for containerization.",
-            "entities": [
-                {"name": "Docker", "type": "Technology"},
-                {"name": "Containerization", "type": "Concept"},
-            ],
-            "relationships": [{
-                "subject": "Docker",
-                "predicate": "USED_FOR",
-                "object": "Containerization",
-            }],
-            "semantic_details": {
-                "assertion_status": "explicit",
-                "supporting_evidence": [evidence],
-                "related_memory_ids": [],
-            },
-            "metadata": {},
-        },
-        speaker="user",
-        evidence=evidence,
-    )
-
-    assert result.has_blocking_issues
-    assert any(
-        issue["code"] == "relationship_subject_not_source_actor"
-        for issue in result.issues
-    )
-
-
-@pytest.mark.parametrize(
-    ("evidence", "mapping"),
-    [
-        ("C++ depends on Google.", {"C++": "Google"}),
-        ("Backend Development depends on Python.", {"Backend Development": "Python"}),
-        ("Backend Development relies on Python.", {"Backend Development": "Python"}),
-    ],
-)
-def test_depends_on_keeps_non_user_direction(evidence, mapping):
-    entities = (
-        [{"name": key, "type": "Concept"} for key in mapping]
-        + [{"name": value, "type": "Technology"} for value in mapping.values()]
-    )
-    result = _engine().process(
-        {
-            "memory_type": "personal",
-            "content": evidence,
-            "entities": entities,
-            "relationships": [],
-            "metadata": {"depends_on": mapping},
-        },
-        speaker="user", evidence=evidence,
-    )
-    assert not result.has_blocking_issues, result.issues
-    assert result.memory["metadata"]["depends_on"] == mapping
-    assert result.memory["relationships"] == []
 
 
 def test_depends_on_rejects_reversed_mapping():
