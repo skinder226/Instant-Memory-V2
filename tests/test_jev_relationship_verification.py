@@ -19,6 +19,35 @@ class FakeResponse:
         return self.body
 
 
+def test_jev_dedup_prompt_compares_propositions_not_edge_orientation():
+    client = JevClient("test-key")
+    payload = client.build_request({
+        "incoming": {
+            "memory_id": "incoming",
+            "content": "Python is the programming language the user likes most.",
+            "relationships": [{
+                "subject": "Python",
+                "predicate": "LIKED_BY",
+                "object": "User",
+            }],
+        },
+        "candidates": [{
+            "memory_id": "existing",
+            "content": "Python is the user's favorite programming language.",
+            "relationships": [{
+                "subject": "User",
+                "predicate": "FAVORITE_LANGUAGE",
+                "object": "Python",
+            }],
+        }],
+    })
+
+    task = payload["state"]["task"]
+    assert "reversed subject/object orientation" in task
+    assert "semantically equivalent" in task
+    assert "Shared entities alone are not proof of identity" in task
+
+
 def test_jev_verifies_each_relationship_and_binds_original_evidence(monkeypatch):
     captured = {}
 
