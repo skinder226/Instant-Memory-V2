@@ -72,6 +72,58 @@ def make_semantic_memory(memory_id: str, content: str, subject: str, predicate: 
     })
 
 
+class _LimitedCursor(list):
+    def limit(self, count):
+        return _LimitedCursor(self[:count])
+
+
+class _EntityLookupCollection:
+    def __init__(self, document):
+        self.document = document
+        self.entity_queries = []
+
+    def find(self, query):
+        if "entities.name" in query:
+            self.entity_queries.append(query)
+            return _LimitedCursor([self.document])
+        return _LimitedCursor([])
+
+
+def test_candidate_discovery_matches_shared_entity_even_when_edge_direction_differs():
+    existing = make_semantic_memory(
+        "python-favorite-existing",
+        "Python is my favorite programming language.",
+        "User",
+        "FAVORITE_LANGUAGE",
+        "Python",
+    )
+    incoming = make_semantic_memory(
+        "python-favorite-incoming",
+        "Python is the programming language I like most.",
+        "Python",
+        "LIKED_BY",
+        "User",
+    )
+    document = existing.model_dump(mode="python")
+    collection = _EntityLookupCollection(document)
+    engine = object.__new__(DeduplicationEngine)
+    engine.memories = collection
+    engine.candidate_limit = 8
+    engine.pinecone = None
+    engine.embedding_function = None
+    engine.neo4j = None
+
+    candidates, errors = engine._find_candidates(incoming)
+
+    assert not errors, errors
+    assert collection.entity_queries
+    assert any(
+        candidate.memory.memory_id == "python-favorite-existing"
+        and candidate.source == "entity"
+        for candidate in candidates
+    )
+
+
 def test_distinct_semantic_relationships_are_saved_as_separate_facts():
     existing = make_semantic_memory(
         "python-language",
