@@ -124,6 +124,41 @@ def test_candidate_discovery_matches_shared_entity_even_when_edge_direction_diff
     )
 
 
+def test_inverse_edge_paraphrase_is_escalated_for_semantic_decision():
+    existing = make_semantic_memory(
+        "favorite-language-existing",
+        "Python is the user's favorite programming language.",
+        "User",
+        "FAVORITE_LANGUAGE",
+        "Python",
+    )
+    incoming = make_semantic_memory(
+        "favorite-language-incoming",
+        "Python is the programming language the user likes most.",
+        "Python",
+        "LIKED_BY",
+        "User",
+    )
+    existing.metadata = {"tags": ["programming", "preference"]}
+    incoming.metadata = {"tags": ["programming", "preference"]}
+    candidate = MemoryCandidate(
+        _record(existing.model_dump(mode="python")),
+        "entity",
+        0.68,
+    )
+    engine = object.__new__(DeduplicationEngine)
+
+    evaluation = engine._evaluate(incoming, [candidate])
+    decision = engine._decide(incoming, evaluation)
+
+    assert len(evaluation.records) == 1
+    assert evaluation.records[0].memory_type_match
+    assert evaluation.records[0].semantic >= 0.65
+    assert evaluation.records[0].structural == 1.0
+    assert decision.operation == "review", repr(decision)
+    assert decision.target_memory_id == "favorite-language-existing"
+
+
 def test_distinct_semantic_relationships_are_saved_as_separate_facts():
     existing = make_semantic_memory(
         "python-language",
