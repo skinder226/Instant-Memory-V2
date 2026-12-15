@@ -703,7 +703,16 @@ def test_passive_resource_purpose_claim_keeps_resource_as_subject():
 
 def test_depends_on_rejects_reversed_mapping():
     evidence = "Backend Development depends on Python."
-    result = _engine().process(
+
+    def verifier(_evidence, _speaker, _memory_type, relationships):
+        return [{
+            "index": index,
+            "verdict": "contradicted",
+            "evidence_quote": "",
+            "reason": "The dependency direction is reversed.",
+        } for index, _relation in enumerate(relationships)]
+
+    result = MemoryIntegrityEngine(relationship_verifier=verifier).process(
         {
             "memory_type": "personal",
             "content": evidence,
