@@ -126,3 +126,57 @@ def test_relationship_discovery_returns_empty_list_when_no_additional_edges(monk
             {"subject": "User", "predicate": "PREFERS", "object": "Dark Mode"}
         ],
     ) == []
+
+
+
+def test_relationship_discovery_reprompts_after_malformed_triple(monkeypatch):
+    from types import SimpleNamespace
+
+    from instant_memory import llm
+
+    class FakeExtractor:
+        def __init__(self):
+            self.calls = 0
+            self.messages = []
+
+        def invoke(self, messages):
+            self.calls += 1
+            self.messages.append(messages)
+            if self.calls == 1:
+                return SimpleNamespace(content='''{
+                    "relationships": [
+                        {"subject": "Dark Mode", "predicate": "CONTRASTS_WITH"}
+                    ]
+                }''')
+            return SimpleNamespace(content='''{
+                "relationships": [
+                    {
+                        "subject": "Dark Mode",
+                        "predicate": "CONTRASTS_WITH",
+                        "object": "Light Mode"
+                    }
+                ]
+            }''')
+
+    fake = FakeExtractor()
+    monkeypatch.setattr(llm, "Extractor", fake)
+
+    result = llm.discover_missing_relationships(
+        evidence="I prefer dark mode instead of light mode.",
+        speaker="user",
+        memory_type="personal",
+        entities=[
+            {"name": "User", "type": "Person"},
+            {"name": "Dark Mode", "type": "Concept"},
+            {"name": "Light Mode", "type": "Concept"},
+        ],
+        existing_relationships=[],
+    )
+
+    assert fake.calls == 2
+    assert "could not be parsed" in fake.messages[1][-1][1]
+    assert result == [{
+        "subject": "Dark Mode",
+        "predicate": "CONTRASTS_WITH",
+        "object": "Light Mode",
+    }]
