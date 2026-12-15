@@ -311,6 +311,26 @@ def discover_missing_relationships(
         except Exception as exc:
             last_error = exc
             if attempt < 2:
+                # A malformed model response is an output-contract failure,
+                # not a reason to resend the identical prompt. Give the model
+                # its prior response and a bounded, schema-focused correction.
+                if isinstance(exc, ValueError) and isinstance(content, str):
+                    messages = [
+                        *messages,
+                        ("assistant", content),
+                        (
+                            "human",
+                            "Your previous response could not be parsed: "
+                            f"{exc}. Return corrected JSON only, using exactly "
+                            '{"relationships":[{"subject":"exact supplied entity name",'
+                            '"predicate":"CANONICAL_UPPER_SNAKE_CASE",'
+                            '"object":"exact supplied entity name"}]}. '
+                            "Each relationship must contain these three required "
+                            "string fields. You may not add other fields. If no "
+                            "additional supported relationship exists, return "
+                            '{"relationships":[]}. Do not invent endpoints.',
+                        ),
+                    ]
                 time.sleep(0.5 * (2 ** attempt))
     raise RuntimeError(
         "Dynamic relationship discovery failed after 3 attempts: "
