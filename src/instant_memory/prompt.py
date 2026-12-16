@@ -101,7 +101,6 @@ a different type instead of being returned incomplete:
 - Extract meaningful and useful information only.
 - Do not invent facts or make unsupported assumptions.
 - Do not extract greetings or meaningless conversation.
-- Split independent facts into separate atomic memories.
 - Split independent facts into separate atomic memories, but do NOT split a
   single assertion from its purpose, role, scope, or other qualifying phrase.
   A phrase such as "I use X for Y", "I use X as Y", or "I use X at Z"
@@ -135,12 +134,12 @@ a different type instead of being returned incomplete:
   - aliases: alternative names directly supported by the statement, else [].
   - polarity: "positive" or "negative" (see section 4).
   - event_name: for episodic memories only, a concise canonical label for the
-  Every episodic memory describing an identifiable specific event MUST
-  include event_name, even when the event label is only a short noun phrase
-  stated in the source. Reuse the same canonical label when a follow-up
-  refers to that same event. Do not use a generic category such as "Event".
     explicitly described event when one can be identified; otherwise omit it.
     Do not choose from a fixed event vocabulary or invent an event label.
+    Every episodic memory describing an identifiable specific event MUST
+    include event_name, even when the event label is only a short noun phrase
+    stated in the source. Reuse the same canonical label when a follow-up
+    refers to that same event. Do not use a generic category such as "Event".
   - depends_on: an object mapping each dependent entity to the entity it
     explicitly depends on. The key is ALWAYS the dependent; the value is
     ALWAYS its dependency. Both names must exactly match entities in this
