@@ -88,7 +88,8 @@ def _verify_relationships_with_jev(
     client = JevClient(
         os.getenv("OPENROUTER_API_KEY", ""),
         url=os.getenv(
-            "JEV_API_URL", JevClient.DEFAULT_URL
+            "JEV_API_URL",
+            os.getenv("JEV_URL", JevClient.DEFAULT_URL),
         ),
         model=os.getenv("JEV_MODEL", JevClient.DEFAULT_MODEL),
         timeout=timeout,
