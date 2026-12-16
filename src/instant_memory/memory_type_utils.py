@@ -81,10 +81,12 @@ def compare_type_details(
     if incoming_type != existing.get("memory_type"):
         return "type_mismatch"
     if incoming_type == "semantic":
-        # Assertion status describes the epistemic state of a claim, not its
-        # identity. A change from explicit to inferred does not prove that two
-        # claims are the same fact or that one should overwrite the other.
-        # Leave semantic identity to relationship/evidence comparison and JEV.
+        left = details_for(incoming, "semantic")
+        right = details_for(existing, "semantic")
+        left_status = _normalize(left.get("assertion_status", "explicit"))
+        right_status = _normalize(right.get("assertion_status", "explicit"))
+        if left_status != right_status:
+            return "semantic_update"
         return "generic"
     if incoming_type == "episodic":
         left = details_for(incoming, "episodic")
