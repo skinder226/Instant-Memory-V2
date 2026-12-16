@@ -10,6 +10,8 @@ import json
 import os
 import random
 import sqlite3
+import sys
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -20,6 +22,9 @@ DEFAULT_PATH = Path(os.getenv(
     "INSTANT_MEMORY_RECOVERY_DB",
     str(Path.home() / ".instant_memory" / "recovery.sqlite3"),
 ))
+# Keep automated tests isolated from a developer's real recovery spool.
+if "pytest" in sys.modules and "INSTANT_MEMORY_RECOVERY_DB" not in os.environ:
+    DEFAULT_PATH = Path(tempfile.gettempdir()) / f"instant-memory-recovery-tests-{os.getpid()}.sqlite3"
 MAX_RETRIES = max(1, int(os.getenv("INSTANT_MEMORY_RECOVERY_MAX_RETRIES", "12")))
 BASE_BACKOFF = max(0.1, float(os.getenv("INSTANT_MEMORY_RECOVERY_BACKOFF_SECONDS", "2")))
 MAX_BACKOFF = max(BASE_BACKOFF, float(os.getenv("INSTANT_MEMORY_RECOVERY_MAX_BACKOFF_SECONDS", "900")))
