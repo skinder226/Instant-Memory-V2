@@ -160,6 +160,7 @@ def _mock_chat_content(system_text: str, user_text: str) -> str:
         except (TypeError, ValueError):
             return json.dumps({})
     source = user_text.strip() or "The user supplied a test statement."
+    source_entity = source[:160]
     memory = {
         "memory_type": "semantic",
         "content": f"The user stated: {source}",
@@ -167,10 +168,10 @@ def _mock_chat_content(system_text: str, user_text: str) -> str:
         "category": "Conversation Statement",
         "entities": [
             {"name": "User", "type": "Person"},
-            {"name": source, "type": "Statement"},
+            {"name": source_entity, "type": "Statement"},
         ],
         "relationships": [
-            {"subject": "User", "predicate": "STATES", "object": source},
+            {"subject": "User", "predicate": "STATES", "object": source_entity},
         ],
         "timespan": {"start": None, "end": None},
         "confidence": 0.99,
@@ -222,20 +223,22 @@ async def chat_completions(request: Request) -> JSONResponse:
     })
 
 
-@app.post("/api/alpha/decisions")
-async def openrouter_decisions(request: Request) -> JSONResponse:
-    await _apply_provider_fault("judge_model")
-    body = await request.json()
-    questions = body.get("questions") or {}
+def _mock_judge_answers(questions: dict[str, Any]) -> dict[str, Any]:
     answers: dict[str, Any] = {}
     for key in questions:
         if key.startswith("relationship_"):
             choice = "supported"
         elif key == "action":
             choice = "coexist"
-        elif key == "target_memory_id":
-            choice = "none"
         else:
             choice = "none"
         answers[key] = {"choice": choice, "confidence": 0.99}
+    return answers
+
+
+@app.post("/api/alpha/decisions")
+async def openrouter_decisions(request: Request) -> JSONResponse:
+    await _apply_provider_fault("judge_model")
+    body = await request.json()
+    answers = _mock_judge_answers(body.get("questions") or {})
     return JSONResponse({"answers": answers, "state": {"simulated": True}})
