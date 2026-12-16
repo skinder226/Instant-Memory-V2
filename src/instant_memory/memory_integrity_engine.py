@@ -1117,17 +1117,10 @@ class MemoryIntegrityEngine:
                     "content",
                     "blocking",
                 ))
-            elif evidence and not re.search(
-                r"\b(build(?:ing)?|creat(?:e|ing)|implement(?:ing)?|fix(?:ing)?|test(?:ing)?|deploy(?:ing)?|finish(?:ing)?|complet(?:e|ing)|learn(?:ing)?|research(?:ing)?|migrat(?:e|ing)|design(?:ing)?|writ(?:e|ing)|prepar(?:e|ing)|review(?:ing)?|plan(?:ning)?|work(?:ing)? on|develop(?:ing)?|investigat(?:e|ing)|refactor(?:ing)?|integrat(?:e|ing)|stud(?:y|ying)|improv(?:e|ing)|maintain(?:ing)?|launch(?:ing)?)\b",
-                evidence,
-                re.IGNORECASE,
-            ):
-                issues.append(self._issue(
-                    "task_action_not_grounded",
-                    "Task content has no clearly grounded action or goal in the source.",
-                    "content",
-                    "warning",
-                ))
+            # Task verbs are open-vocabulary. A fixed action-word list rejects
+            # valid goals whenever users describe work with a new verb or domain
+            # term. Extraction already classifies the statement; structural
+            # validation here checks only that task content is present.
             status = (document.get("metadata") or {}).get("task_status")
             if status is not None and status not in {
                 "planned", "in_progress", "blocked", "completed",
