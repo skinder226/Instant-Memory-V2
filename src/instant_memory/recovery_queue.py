@@ -247,6 +247,27 @@ def release_claim(job_id: str, token: str, path: str | Path | None = None) -> No
         """, (time.time(), _now(), job_id, token))
 
 
+def retry_pending_now(*, path: str | Path | None = None) -> int:
+    """Make queued jobs immediately claimable after the owning process stopped.
+
+    This is an operator/test helper for crash recovery. Do not call it while a
+    foreground save process or recovery worker is still actively processing
+    these jobs; clearing a live lease could cause concurrent attempts.
+    """
+    now = _now()
+    with _connect(path) as db:
+        result = db.execute(
+            """
+            UPDATE recovery_jobs
+            SET status=CASE WHEN status='processing' THEN 'unverified' ELSE status END,
+                next_retry_at=0, lease_until=NULL, lease_token=NULL, updated_at=?
+            WHERE status IN ('pending','unverified','processing')
+            """,
+            (now,),
+        )
+        return int(result.rowcount)
+
+
 def status_snapshot(*, path: str | Path | None = None) -> dict[str, Any]:
     with _connect(path) as db:
         services = db.execute("""
