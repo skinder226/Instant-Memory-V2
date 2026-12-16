@@ -182,7 +182,7 @@ def test_crash_injection_uses_exit_code_86_when_enabled(monkeypatch):
 
 def test_local_mock_api_implements_chat_and_openrouter_decisions_contracts():
     client = TestClient(fault_simulator.app)
-    headers = {"X-Fault-Token": "local-test-token"}
+    headers = {"X-Fault-Token": fault_simulator._TOKEN}
 
     chat = client.post(
         "/v1/chat/completions",
@@ -212,7 +212,7 @@ def test_local_mock_api_implements_chat_and_openrouter_decisions_contracts():
 
 def test_local_mock_api_consumes_provider_fault_only_the_configured_number_of_times():
     client = TestClient(fault_simulator.app)
-    headers = {"X-Fault-Token": "local-test-token"}
+    headers = {"X-Fault-Token": fault_simulator._TOKEN}
     configured = client.post(
         "/__admin/faults/judge_model",
         headers=headers,
