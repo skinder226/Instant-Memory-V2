@@ -33,6 +33,7 @@ from instant_memory.config import (
     get_neo4j_driver,
     get_pinecone_index,
 )
+from instant_memory.fault_injection import raise_if_configured
 from instant_memory.deduplication_engine import (
     JevError,
     MemorySchema,
@@ -68,6 +69,11 @@ def save_memory(
 
     for attempt in range(max_retries + 1):
         try:
+            # These one-shot hooks are inert unless the local fault simulator
+            # is explicitly enabled. They fail before any dedup/storage write,
+            # leaving the prepared document in the durable recovery spool.
+            raise_if_configured("dedup_engine")
+            raise_if_configured("storage")
             outcome = engine.process(memory)
             break
 
