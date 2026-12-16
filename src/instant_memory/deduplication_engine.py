@@ -758,6 +758,7 @@ def normalize_relationship_predicate(predicate: str) -> str:
         "does_not_work_at": "NOT_WORKS_AT",
         "does_not_live_in": "NOT_LIVES_IN",
         "did_not_attend": "NOT_ATTENDED",
+        "does_not_participate_in": "NOT_PARTICIPATED_IN",
         "did_not_participate_in": "NOT_PARTICIPATED_IN",
     }
     return aliases.get(value, value.upper())
