@@ -293,18 +293,39 @@ def recover_once(*, limit: int = 10, path: str | Path | None = None) -> int:
             else:
                 outcomes = _save_extracted_memories(
                     job["user_id"], payload["raw_input"], extracted,
-                    payload["speaker"], quiet=True,
+                    payload["speaker"], payload.get("source_reliability"),
+                    quiet=True,
                     checkpoint=lambda documents: update_payload(
                         job_id,
-                        {**payload, "prepared_documents": documents},
+                        {
+                            **payload,
+                            **({"prepared_documents": documents} if documents else {}),
+                        },
                         stage="dedup",
                         path=path,
                     ),
                 )
-            if not outcomes or all(item.get("status") not in {"failed", "unverified"} for item in outcomes):
+            failures = [
+                item for item in outcomes
+                if item.get("status") in {"failed", "unverified"}
+            ]
+            rejection = next(
+                (
+                    str(item.get("error", ""))
+                    for item in failures
+                    if "Memory rejected after 2 NVIDIA NIM correction attempts"
+                    in str(item.get("error", ""))
+                ),
+                None,
+            )
+            if rejection:
+                mark_rejected(job_id, rejection, path=path)
+            elif not failures:
                 complete(job_id, path=path)
             else:
-                raise RuntimeError("One or more extracted memories are still pending persistence.")
+                raise RuntimeError(
+                    "; ".join(str(item.get("error", "save pending")) for item in failures)
+                )
             processed += 1
         except Exception as exc:
             default_stage = (
