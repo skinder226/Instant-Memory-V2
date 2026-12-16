@@ -200,6 +200,94 @@ def verify_relationship_evidence(
     ) from last_error
 
 
+def discover_missing_entities(
+    evidence: str,
+    speaker: str,
+    memory_type: str,
+    existing_entities: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    """Find source-mentioned concepts/entities omitted from the initial extraction.
+
+    The output is only a proposal. MemoryIntegrityEngine independently checks
+    that every proposed name occurs in the source before adding it.
+    """
+    if not evidence.strip():
+        return []
+    payload = {
+        "source_evidence": evidence,
+        "speaker": speaker,
+        "memory_type": memory_type,
+        "existing_entities": existing_entities,
+    }
+    messages = [
+        ("system",
+         "You extract graph entities from one memory source statement. Identify "
+         "the meaningful named things or concepts explicitly mentioned in the "
+         "source that are missing from existing_entities and are needed to "
+         "represent its explicit relationships. Include contextual complements "
+         "and purposes (for example, a technology and the development domain it "
+         "is used for), and the object of a preference or the context in which "
+         "it applies. Do not add generic grammatical words, broad categories, "
+         "implied entities, or anything based on world knowledge. Preserve the "
+         "source wording as concise entity names. Do not repeat existing entities. "
+         "Entity type should be a concise open-vocabulary label such as "
+         "ProgrammingLanguage, Concept, Organization, Person, or Application. "
+         "Return ONLY JSON: "
+         '{"entities":[{"name":"source-grounded entity name","type":"entity type"}]}. '
+         "Return an empty array when no additional entity is needed."),
+        ("human", json.dumps(payload, ensure_ascii=False)),
+    ]
+    last_error: Exception | None = None
+    for attempt in range(3):
+        try:
+            response = Extractor.invoke(messages)
+            content = response.content if hasattr(response, "content") else response
+            if isinstance(content, list):
+                content = "".join(
+                    item.get("text", "") if isinstance(item, dict) else str(item)
+                    for item in content
+                )
+            if not isinstance(content, str):
+                raise ValueError("Entity discovery returned non-text output.")
+            cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.I)
+            start = cleaned.find("{")
+            if start < 0:
+                raise ValueError("Entity discovery returned no JSON object.")
+            decoded, _ = json.JSONDecoder().raw_decode(cleaned[start:])
+            proposed = decoded.get("entities") if isinstance(decoded, dict) else None
+            if not isinstance(proposed, list):
+                raise ValueError("Entity discovery response has no entities array.")
+            allowed_existing = {
+                str(item.get("name", "")).casefold()
+                for item in existing_entities if isinstance(item, dict)
+            }
+            result = []
+            seen = set(allowed_existing)
+            for index, item in enumerate(proposed):
+                if not isinstance(item, dict):
+                    raise ValueError(f"Entity discovery item {index} is not an object.")
+                name, entity_type = item.get("name"), item.get("type")
+                if (
+                    not isinstance(name, str) or not name.strip()
+                    or not isinstance(entity_type, str) or not entity_type.strip()
+                ):
+                    raise ValueError(f"Entity discovery item {index} requires name and type.")
+                name, entity_type = name.strip(), entity_type.strip()
+                key = name.casefold()
+                if key not in seen:
+                    seen.add(key)
+                    result.append({"name": name, "type": entity_type})
+            return result
+        except Exception as exc:
+            last_error = exc
+            if attempt < 2:
+                time.sleep(0.5 * (2 ** attempt))
+    raise RuntimeError(
+        "Dynamic entity discovery failed after 3 attempts: "
+        f"{type(last_error).__name__}: {last_error}"
+    ) from last_error
+
+
 def discover_missing_relationships(
     evidence: str,
     speaker: str,
