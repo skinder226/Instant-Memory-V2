@@ -37,7 +37,10 @@ class MemoryFactory:
             # memory_id below remains unique for each source/provenance record.
             item = assign_typed_identity(item, user_id=user_id.strip())
 
-            item["memory_id"] = str(uuid4())
+            # Preserve a caller-assigned id for idempotent recovery retries.
+            # Normal ingestion still receives a fresh source-record identity.
+            memory_id = item.get("memory_id")
+            item["memory_id"] = str(memory_id) if memory_id else str(uuid4())
             item["user_id"] = user_id.strip()
             recorded_at = datetime.now(timezone.utc)
             item["validity"] = {
