@@ -121,15 +121,15 @@ a different type instead of being returned incomplete:
   - tags: concise tags directly supported by the statement, else [].
   - aliases: alternative names directly supported by the statement, else [].
   - polarity: "positive" or "negative" (see section 4).
-  - depends_on: an object mapping each dependent entity to its dependency,
-    for example {"C++": "Google"} or {"Backend Development": "Python"}.
-    The key is ALWAYS the dependent; the value is ALWAYS its dependency.
-    Both names must exactly match entities in this memory. Use {} when none.
+  - depends_on: an object mapping each dependent entity to the entity it
+    explicitly depends on. The key is ALWAYS the dependent; the value is
+    ALWAYS its dependency. Both names must exactly match entities in this
+    memory. Use {} when none.
   - Add entries only when the source explicitly expresses dependency,
     requirement, or reliance. Mere co-occurrence, usage, ownership, or shared
-    context is NOT enough. Never use User as a default endpoint.
-  - Preserve the direction. "Backend Development depends on Python" is
-    {"Backend Development": "Python"}, never the reverse.
+    context is NOT enough. Never use the speaker as a default endpoint.
+  - Preserve the direction expressed by the source; never reverse the
+    dependent-to-dependency mapping.
   Leave fact_key null, lists empty, and depends_on {} when uncertain.
 - If no useful information exists, return an empty array.
 
@@ -182,34 +182,28 @@ NAMING AND PREDICATES:
   mentioned the entities. Non-user entities can relate directly to each other.
 - Keep metadata.depends_on separate from relationships: it records explicit
   dependent -> dependency pairs and must not be rewritten as User-centric edges.
-- Resolve explicit contextual references such as "there", "at that company",
-  and "at that workplace" only when the immediately preceding clause names
-  one unambiguous organization or location. Preserve the resolved place in
-  the memory content and relationships; do not guess when multiple
-  antecedents are possible.
-- For "I work at Google and I use C++ there", preserve the personal usage
-  fact with both {"subject":"User","predicate":"USES","object":"C++"} and
-  {"subject":"User","predicate":"USES_AT","object":"Google"}. The second
-  edge records the workplace context of the user's use; it does not mean
-  C++ depends on Google. Keep metadata.depends_on as {}.
-- Use canonical predicates in UPPER_SNAKE_CASE. For employment, always use
-  exactly "WORKS_AT" (past or present; the timespan carries the period).
-  Other canonical names: "HAS_NAME", "HAS_AGE", "LIVES_IN", "LOCATED_IN",
-  "USES", "USES_AT", "PREFERRED_WHEN_USING". Do not invent a new spelling
-  for the same meaning.
-- For an explicit preference usage condition, preserve BOTH edges:
-  "I prefer dark mode when using applications" produces
-  User -PREFERS-> Dark Mode and
-  Dark Mode -PREFERRED_WHEN_USING-> Applications.
-  The contextual edge starts at the preferred item, not User. This is
-  context, not metadata.depends_on. Only create it when the source explicitly
-  states the "when/while using X" condition.
-- For an explicit age statement about the user, always create a HAS_AGE
-  relationship. Example: "My age is 19" produces
-  {"subject": "User", "predicate": "HAS_AGE", "object": "19"} and the
-  entities must include {"name": "User", "type": "Person"} and
-  {"name": "19", "type": "Age"}.
-- Do not infer an age when no age is explicitly stated.
+- Resolve contextual references and omitted arguments using the full
+  discourse context. Resolve a pronoun or adverbial reference only when its
+  antecedent is unambiguous; preserve the resolved entity in the content and
+  graph. If several antecedents are plausible, keep the reference unresolved
+  or omit the inferred edge rather than guessing.
+- Use concise, canonical predicates in UPPER_SNAKE_CASE. Choose each
+  predicate from the meaning of the source, not from a closed vocabulary.
+  Reuse a predicate consistently for the same meaning, but do not force
+  unrelated claims into a familiar predicate. Preserve the direction and
+  semantic roles of every relation.
+- Represent contextual, temporal, causal, preference, usage, ownership,
+  participation, and other explicitly stated links between the entities
+  involved. The relation must connect the actual semantic participants;
+  do not automatically attach every edge to the speaker.
+- A condition or context is not automatically a dependency. Populate
+  metadata.depends_on only when the source explicitly states that one entity
+  requires, relies on, or depends on another entity. Store other contextual
+  relationships as appropriately directed graph edges.
+- Include explicit attributes and values (including names, ages, dates,
+  quantities, and statuses) as source-grounded relationships when they are
+  meaningful to the memory. Do not infer an attribute or value that the
+  source does not state.
 
 ==================================================
 4. POLARITY, ATTRIBUTION, AND EPISTEMIC STATUS
@@ -438,7 +432,7 @@ validity, current status, or recording time.
    "I started learning React in 2023." -> {"start": "2023", "end": null}
 
 4. Only an ending time:
-   "I worked at Google until 2022." -> {"start": null, "end": "2022"}
+   "I held the role until 2022." -> {"start": null, "end": "2022"}
 
 5. A single specific date or point in time: set both boundaries to it.
    "I completed my project on March 15, 2024." ->
