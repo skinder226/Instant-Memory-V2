@@ -186,46 +186,30 @@ def test_extraction_rejects_invalid_json(monkeypatch):
 
 def test_extraction_keeps_first_person_usage_and_purpose_in_one_memory(monkeypatch):
     personal = {
-        **extracted("The user uses Python.", category="Tool Usage"),
+        **extracted(
+            "The user uses Python for backend development.",
+            category="Tool Usage",
+        ),
         "entities": [
             {"name": "User", "type": "Person"},
             {"name": "Python", "type": "Technology"},
+            {"name": "backend development", "type": "Concept"},
         ],
         "relationships": [
             {"subject": "User", "predicate": "USES", "object": "Python"},
-        ],
-        "metadata": {},
-    }
-    generalized_semantic = {
-        **extracted(
-            "Python is used for backend development.",
-            category="Technology Purpose",
-        ),
-        "memory_type": "semantic",
-        "entities": [
-            {"name": "Python", "type": "Technology"},
-            {"name": "Backend Development", "type": "Concept"},
-        ],
-        "relationships": [
             {
-                "subject": "Python",
-                "predicate": "USED_FOR",
-                "object": "Backend Development",
+                "subject": "User",
+                "predicate": "USES_FOR",
+                "object": "backend development",
             },
         ],
-        "semantic_details": {
-            "assertion_status": "explicit",
-            "supporting_evidence": [],
-            "related_memory_ids": [],
-        },
+        "metadata": {},
     }
 
     class FakeExtractor:
         @staticmethod
         def invoke(_messages):
-            return SimpleNamespace(
-                content=json.dumps([personal, generalized_semantic])
-            )
+            return SimpleNamespace(content=json.dumps([personal]))
 
     monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
 
@@ -248,13 +232,22 @@ def test_extraction_keeps_first_person_usage_and_purpose_in_one_memory(monkeypat
 
 def test_extraction_preserves_usage_role_without_generalizing_the_resource(monkeypatch):
     personal = {
-        **extracted("The user uses MongoDB.", category="Tool Usage"),
+        **extracted(
+            "The user uses MongoDB as their primary database.",
+            category="Tool Usage",
+        ),
         "entities": [
             {"name": "User", "type": "Person"},
             {"name": "MongoDB", "type": "Database"},
+            {"name": "primary database", "type": "Concept"},
         ],
         "relationships": [
             {"subject": "User", "predicate": "USES", "object": "MongoDB"},
+            {
+                "subject": "User",
+                "predicate": "USES_AS",
+                "object": "primary database",
+            },
         ],
         "metadata": {},
     }
@@ -294,13 +287,18 @@ def test_extraction_usage_qualifier_normalization_is_resource_agnostic(
     purpose,
 ):
     personal = {
-        **extracted(f"The user uses {resource}.", category="Tool Usage"),
+        **extracted(
+            f"The user uses {resource} for {purpose}.",
+            category="Tool Usage",
+        ),
         "entities": [
             {"name": "User", "type": "Person"},
             {"name": resource, "type": "Technology"},
+            {"name": purpose, "type": "Concept"},
         ],
         "relationships": [
             {"subject": "User", "predicate": "USES", "object": resource},
+            {"subject": "User", "predicate": "USES_FOR", "object": purpose},
         ],
         "metadata": {},
     }
@@ -1291,6 +1289,7 @@ def test_extraction_resolves_there_to_explicit_workplace_context(monkeypatch):
         ],
         "relationships": [
             {"subject": "User", "predicate": "USES", "object": "C++"},
+            {"subject": "User", "predicate": "USES_AT", "object": "Google"},
         ],
         "metadata": {"depends_on": {}},
     }
