@@ -6,7 +6,7 @@ import json
 
 from langchain_core.tools import BaseTool, tool
 
-from .save_mem import _save_extracted_memories, extract_memories
+from .save_mem import save_memory
 
 
 def create_agent_memory_tool(user_id: str) -> BaseTool:
@@ -28,47 +28,40 @@ def create_agent_memory_tool(user_id: str) -> BaseTool:
         if not isinstance(observation, str) or not observation.strip():
             raise ValueError("A non-empty observation is required.")
 
-        extracted = extract_memories(observation, speaker="assistant")
-        outcomes = _save_extracted_memories(
+        outcomes = save_memory(
             scoped_user_id,
             observation,
-            extracted,
-            "assistant",
-            quiet=True,
+            speaker="assistant",
         )
 
         results: list[dict[str, str]] = []
-        for memory, outcome in zip(extracted, outcomes):
-            if outcome.get("status") == "failed":
-                results.append({
-                    "status": "failed",
-                    "error": str(outcome.get("error", "Memory save failed.")),
-                })
-                continue
+        for outcome in outcomes:
             result = outcome.get("result") or {}
+            item_status = str(outcome.get("status", "processed"))
             results.append({
-                "status": str(outcome.get("status", "processed")),
-                "action": str(result.get("action", "processed")),
-                "memory_type": str(memory.get("memory_type", "unknown"))
-                if isinstance(memory, dict)
-                else "unknown",
-                "content": str(memory.get("content", ""))
-                if isinstance(memory, dict)
-                else "",
+                "status": item_status,
+                "action": str(result.get("action", item_status)),
+                "job_id": str(outcome.get("job_id", "")),
+                "failed_stage": str(outcome.get("failed_stage", "")),
+                "failed_service": str(outcome.get("failed_service", "")),
+                "error": str(outcome.get("error", "")),
             })
 
         status = (
             "no_memory_extracted"
-            if not extracted
+            if not outcomes
             else (
-                "partial"
-                if any(item["status"] == "failed" for item in results)
+                "unverified"
+                if any(item["status"] == "unverified" for item in results)
+                else "partial"
+                if any(item["status"] in {"failed", "rejected"} for item in results)
                 else "processed"
             )
         )
         return json.dumps(
             {"status": status, "memories": results},
             ensure_ascii=False,
+            default=str,
         )
 
     return save_agent_memory
