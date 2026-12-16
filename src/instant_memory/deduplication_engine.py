@@ -1863,14 +1863,14 @@ class DeduplicationEngine:
                 logger.info(
                     "Pinecone vector query started: memory_id=%s timeout=%.1fs",
                     memory.memory_id,
-                    self.pinecone_query_timeout_seconds,
+                    getattr(self, "pinecone_query_timeout_seconds", 15.0),
                 )
                 result = self.pinecone.query(
                     vector=vector,
                     top_k=self.candidate_limit,
                     namespace=memory.user_id,
                     include_metadata=True,
-                    timeout=self.pinecone_query_timeout_seconds,
+                    timeout=getattr(self, "pinecone_query_timeout_seconds", 15.0),
                 )
                 logger.info(
                     "Pinecone vector query completed: memory_id=%s ms=%d matches=%d",
@@ -1958,11 +1958,15 @@ class DeduplicationEngine:
                     logger.info(
                         "Candidate search started: backend=neo4j memory_id=%s timeout=%.1fs",
                         memory.memory_id,
-                        self.neo4j_query_timeout_seconds,
+                        getattr(self, "neo4j_query_timeout_seconds", 15.0),
                     )
-                    with neo4j.session(timeout=self.neo4j_query_timeout_seconds) as session:
+                    from neo4j import Query
+                    with neo4j.session() as session:
                         graph_rows = session.run(
-                            graph_query,
+                            Query(
+                                graph_query,
+                                timeout=getattr(self, "neo4j_query_timeout_seconds", 15.0),
+                            ),
                             user_id=memory.user_id,
                             entity_keys=sorted(entity_keys),
                             subject_keys=sorted(subject_keys),
