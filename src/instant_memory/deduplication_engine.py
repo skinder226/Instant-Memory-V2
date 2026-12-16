@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import time
 import re
 import uuid
@@ -1349,7 +1350,13 @@ class DeduplicationEngine:
         min_confidence: float = JEV_MIN_CONFIDENCE,
         strict_confidence: float = JEV_STRICT_CONFIDENCE,
         vector_min_score: float = 0.0,
+        pinecone_query_timeout_seconds: float = 15.0,
+        neo4j_query_timeout_seconds: float = 15.0,
     ) -> None:
+        if pinecone_query_timeout_seconds <= 0 or neo4j_query_timeout_seconds <= 0:
+            raise ValueError("Candidate-search timeouts must be positive.")
+        self.pinecone_query_timeout_seconds = pinecone_query_timeout_seconds
+        self.neo4j_query_timeout_seconds = neo4j_query_timeout_seconds
         self.database = mongo
         self.memories = mongo["memories"]
         self.journals = mongo["mutation_journals"]
@@ -1839,11 +1846,37 @@ class DeduplicationEngine:
 
         if self.pinecone is not None and self.embedding_function is not None:
             try:
+                vector_started = time.monotonic()
+                logger.info(
+                    "Candidate search started: backend=pinecone memory_id=%s",
+                    memory.memory_id,
+                )
+                embedding_started = time.monotonic()
+                vector = self.embedding_function(embedding_text(memory.model_dump()))
+                logger.info(
+                    "Candidate embedding completed: memory_id=%s ms=%d dimensions=%d",
+                    memory.memory_id,
+                    int((time.monotonic() - embedding_started) * 1000),
+                    len(vector),
+                )
+                query_started = time.monotonic()
+                logger.info(
+                    "Pinecone vector query started: memory_id=%s timeout=%.1fs",
+                    memory.memory_id,
+                    self.pinecone_query_timeout_seconds,
+                )
                 result = self.pinecone.query(
-                    vector=self.embedding_function(embedding_text(memory.model_dump())),
+                    vector=vector,
                     top_k=self.candidate_limit,
                     namespace=memory.user_id,
                     include_metadata=True,
+                    timeout=self.pinecone_query_timeout_seconds,
+                )
+                logger.info(
+                    "Pinecone vector query completed: memory_id=%s ms=%d matches=%d",
+                    memory.memory_id,
+                    int((time.monotonic() - query_started) * 1000),
+                    len(result.get("matches", [])),
                 )
                 for match in result.get("matches", []):
                     score = float(match.get("score", 0))
@@ -1856,6 +1889,12 @@ class DeduplicationEngine:
                                 MemoryCandidate(candidate, "vector", score),
                             )
             except Exception as exc:
+                logger.warning(
+                    "Pinecone candidate search degraded for memory_id=%s after %.2fs: %r",
+                    memory.memory_id,
+                    time.monotonic() - vector_started if "vector_started" in locals() else 0.0,
+                    exc,
+                )
                 errors.append(f"pinecone:{exc!r}")
 
         neo4j = getattr(self, "neo4j", None)
@@ -1915,7 +1954,13 @@ class DeduplicationEngine:
                     ORDER BY relationship_matches DESC, m.updated_at DESC
                     LIMIT $limit
                     """
-                    with neo4j.session() as session:
+                    graph_started = time.monotonic()
+                    logger.info(
+                        "Candidate search started: backend=neo4j memory_id=%s timeout=%.1fs",
+                        memory.memory_id,
+                        self.neo4j_query_timeout_seconds,
+                    )
+                    with neo4j.session(timeout=self.neo4j_query_timeout_seconds) as session:
                         graph_rows = session.run(
                             graph_query,
                             user_id=memory.user_id,
@@ -1945,7 +1990,17 @@ class DeduplicationEngine:
                                 "graph",
                                 MemoryCandidate(candidate, "graph", score),
                             )
+                    logger.info(
+                        "Neo4j candidate search completed: memory_id=%s ms=%d",
+                        memory.memory_id,
+                        int((time.monotonic() - graph_started) * 1000),
+                    )
             except Exception as exc:
+                logger.warning(
+                    "Neo4j candidate search degraded for memory_id=%s: %r",
+                    memory.memory_id,
+                    exc,
+                )
                 errors.append(f"neo4j:{exc!r}")
 
         source_backend = {
