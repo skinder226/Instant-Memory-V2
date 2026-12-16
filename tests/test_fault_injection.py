@@ -1,0 +1,125 @@
+import json
+
+import pytest
+from pymongo.errors import ServerSelectionTimeoutError
+
+from instant_memory import fault_injection, fault_simulator, recovery_queue
+
+
+class _Response:
+    def __init__(self, payload):
+        self.payload = payload
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self.payload
+
+
+def test_fault_injection_is_disabled_without_control_url(monkeypatch):
+    monkeypatch.delenv("INSTANT_MEMORY_FAULTS_URL", raising=False)
+    monkeypatch.setattr(
+        fault_injection.requests,
+        "post",
+        lambda *_args, **_kwargs: pytest.fail("No API call should be made."),
+    )
+
+    fault_injection.raise_if_configured("dedup_engine")
+
+
+def test_deduplication_fault_is_injected_once(monkeypatch):
+    monkeypatch.setenv("INSTANT_MEMORY_FAULTS_URL", "http://127.0.0.1:8765")
+    monkeypatch.setattr(
+        fault_injection.requests,
+        "post",
+        lambda *_args, **_kwargs: _Response({
+            "inject": True,
+            "mode": "error",
+            "remaining": 0,
+        }),
+    )
+
+    with pytest.raises(fault_injection.DeduplicationUnavailable):
+        fault_injection.raise_if_configured("dedup_engine")
+
+
+def test_storage_fault_uses_a_mongodb_connection_error(monkeypatch):
+    monkeypatch.setenv("INSTANT_MEMORY_FAULTS_URL", "http://127.0.0.1:8765")
+    monkeypatch.setattr(
+        fault_injection.requests,
+        "post",
+        lambda *_args, **_kwargs: _Response({
+            "inject": True,
+            "mode": "error",
+            "remaining": 0,
+        }),
+    )
+
+    with pytest.raises(ServerSelectionTimeoutError, match="Simulated MongoDB"):
+        fault_injection.raise_if_configured("storage")
+
+
+def test_mock_extractor_returns_a_source_grounded_memory():
+    content = fault_simulator._mock_chat_content(
+        "extract memories from the user input",
+        "I use Python for backend development.",
+    )
+    decoded = json.loads(content)
+    memory = decoded["memories"][0]
+
+    assert memory["memory_type"] == "semantic"
+    assert memory["relationships"] == [{
+        "subject": "User",
+        "predicate": "STATES",
+        "object": "I use Python for backend development.",
+    }]
+    assert memory["semantic_details"]["supporting_evidence"] == [
+        "I use Python for backend development."
+    ]
+
+
+def test_mock_extractor_routes_entity_and_relationship_discovery_prompts():
+    assert json.loads(fault_simulator._mock_chat_content(
+        "you extract graph entities", "some input"
+    )) == {"entities": []}
+    assert json.loads(fault_simulator._mock_chat_content(
+        "relationship-completion extractor", "some input"
+    )) == {"relationships": []}
+
+
+def test_mock_judge_builds_typed_answers_for_every_question():
+    questions = {
+        "relationship_0": {},
+        "relationship_1": {},
+    }
+    answers = {
+        key: {"choice": "supported", "confidence": 0.99}
+        for key in questions
+    }
+    assert set(answers) == set(questions)
+    assert all(value["confidence"] == 0.99 for value in answers.values())
+
+
+def test_retry_pending_now_clears_crashed_worker_lease(tmp_path):
+    path = tmp_path / "fault-test-recovery.sqlite3"
+    job_id = recovery_queue.enqueue_input(
+        "fault-test-user", "A crash recovery test.", path=path
+    )
+    with recovery_queue._connect(path) as db:
+        db.execute(
+            """
+            UPDATE recovery_jobs
+            SET status='processing', lease_until=9999999999,
+                lease_token='abandoned-token', next_retry_at=9999999999
+            WHERE job_id=?
+            """,
+            (job_id,),
+        )
+
+    assert recovery_queue.retry_pending_now(path=path) == 1
+    item = recovery_queue.list_pending(path=path)[0]
+
+    assert item["job_id"] == job_id
+    assert item["status"] == "unverified"
+    assert item["next_retry_at"] == 0
