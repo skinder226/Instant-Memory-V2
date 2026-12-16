@@ -318,9 +318,11 @@ recovery can use the normal mock responses and your separate test MongoDB.
 
 ### Inspect and recover
 
-Start the existing recovery status API in **Terminal 3**:
+Start the existing recovery status API in **Terminal 3**. Point it at the same
+separate test database (and the same recovery SQLite path if you customized it):
 
 ```powershell
+$env:MONGODB_DB = "instant_memory_fault_test"
 uv run uvicorn instant_memory.recovery_api:app --host 127.0.0.1 --port 8001
 ```
 
@@ -331,11 +333,17 @@ Invoke-RestMethod "http://127.0.0.1:8001/recovery/status" | ConvertTo-Json -Dept
 Invoke-RestMethod "http://127.0.0.1:8001/recovery/pending?limit=20" | ConvertTo-Json -Depth 10
 ```
 
-Then run the recovery worker in **Terminal 4**:
+After submitting the memory, type `quit` in the foreground application.
+Run the recovery worker in **Terminal 2**, the same PowerShell session where
+you set the local mock-provider environment. This ensures recovery cannot
+accidentally call your real NVIDIA or OpenRouter credentials:
 
 ```powershell
 uv run -m instant_memory.recovery_worker --interval 1
 ```
+
+If you use a separate terminal for the worker, repeat the entire Terminal 2
+environment setup there before starting it.
 
 For **Test 7 — abrupt process crash**, enable crash injection in Terminal 2:
 
