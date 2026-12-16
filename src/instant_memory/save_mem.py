@@ -1156,10 +1156,17 @@ def save_memory(
         error = RuntimeError(
             "; ".join(str(item.get("error", "save pending")) for item in failures)
         )
-        failed_stage, failed_service = recovery_queue.classify_failure(error)
-        recovery_queue.mark_failed(
-            job_id, stage=failed_stage, service=failed_service, error=error,
-        )
+        error_text = str(error)
+        if "Memory rejected after 2 NVIDIA NIM correction attempts" in error_text:
+            recovery_queue.mark_rejected(job_id, error_text)
+            for item in failures:
+                item["status"] = "rejected"
+                item["rejection_reason"] = error_text
+        else:
+            failed_stage, failed_service = recovery_queue.classify_failure(error)
+            recovery_queue.mark_failed(
+                job_id, stage=failed_stage, service=failed_service, error=error,
+            )
         for item in outcomes:
             item.setdefault("job_id", job_id)
     else:
