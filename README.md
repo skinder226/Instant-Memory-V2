@@ -262,6 +262,7 @@ $env:JEV_CONNECT_TIMEOUT_SECONDS = "1"
 $env:JEV_TRANSPORT_RETRIES = "0"
 $env:INSTANT_MEMORY_FAULTS_URL = "http://127.0.0.1:8765"
 $env:FAULT_SIMULATOR_TOKEN = "local-test-token"
+$env:INSTANT_MEMORY_DISABLE_BACKGROUND_RECOVERY = "1"
 $env:MONGODB_DB = "instant_memory_fault_test"
 Remove-Item Env:GOOGLE_API_KEY -ErrorAction SilentlyContinue
 Remove-Item Env:PINECONE_API_KEY -ErrorAction SilentlyContinue
