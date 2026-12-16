@@ -94,6 +94,10 @@ a different type instead of being returned incomplete:
 2. EXTRACTION RULES
 ==================================================
 
+- Examples below are illustrative, not a closed vocabulary. Entity names,
+  domains, predicates, event labels, and relationship types must be inferred
+  from each source independently. Never force a new statement into an example
+  merely because its wording or entities are similar.
 - Extract meaningful and useful information only.
 - Do not invent facts or make unsupported assumptions.
 - Do not extract greetings or meaningless conversation.
@@ -121,6 +125,9 @@ a different type instead of being returned incomplete:
   - tags: concise tags directly supported by the statement, else [].
   - aliases: alternative names directly supported by the statement, else [].
   - polarity: "positive" or "negative" (see section 4).
+  - event_name: for episodic memories only, a concise canonical label for the
+    explicitly described event when one can be identified; otherwise omit it.
+    Do not choose from a fixed event vocabulary or invent an event label.
   - depends_on: an object mapping each dependent entity to the entity it
     explicitly depends on. The key is ALWAYS the dependent; the value is
     ALWAYS its dependency. Both names must exactly match entities in this
