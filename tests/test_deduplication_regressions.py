@@ -2,9 +2,18 @@ from instant_memory.deduplication_engine import (
     DeduplicationEngine,
     MemoryCandidate,
     _record,
+    _opposite_predicate,
+    normalize_relationship_predicate,
 )
 from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
 from instant_memory.schema import MemorySchema
+
+
+def test_relationship_polarity_normalization_is_open_vocabulary():
+    assert _opposite_predicate("FAVORITE_LANGUAGE") == "NOT_FAVORITE_LANGUAGE"
+    assert _opposite_predicate("NOT_FAVORITE_LANGUAGE") == "FAVORITE_LANGUAGE"
+    assert normalize_relationship_predicate("does_not_use") == "NOT_USES"
+    assert normalize_relationship_predicate("does_not_participate_in") == "NOT_PARTICIPATED_IN"
 
 
 def make_age_memory(memory_id: str, age: int) -> MemorySchema:
