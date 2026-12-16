@@ -1095,6 +1095,16 @@ def save_memory(
         user_id.strip(), user_input, speaker=speaker,
         idempotency_key=idempotency_key,
     )
+    recovery_queue.update_payload(
+        job_id,
+        {
+            "raw_input": user_input,
+            "speaker": speaker,
+            "source_reliability": source_reliability,
+            "extracted": None,
+        },
+        stage="extraction",
+    )
     _start_background_sync()
 
     extraction_started = time.monotonic()
