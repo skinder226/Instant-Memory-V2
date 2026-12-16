@@ -112,6 +112,27 @@ def update_payload(job_id: str, payload: dict[str, Any],
         )
 
 
+def classify_failure(error: Exception | str, *, default_stage: str = "dedup") -> tuple[str, str]:
+    """Separate infrastructure outages from deterministic pipeline decisions."""
+    message = str(error).casefold()
+    error_name = type(error).__name__.casefold() if isinstance(error, Exception) else ""
+    combined = f"{error_name} {message}"
+    if any(token in combined for token in (
+        "jev", "relationshipverificationunavailable", "openrouter",
+        "requests.timeout", "connecttimeout", "readtimeout", "http 5",
+        "status_code=5", "service unavailable",
+    )):
+        return "verification", "judge_model"
+    if any(token in combined for token in (
+        "pymongo", "mongodb", "mongo", "serverselection", "autoreconnect",
+        "networktimeout", "connectionfailure", "writeerror",
+    )):
+        return "storage", "storage"
+    if default_stage == "extraction":
+        return "extraction", "extractor"
+    return "dedup", "dedup_engine"
+
+
 def mark_failed(job_id: str, *, stage: str, service: str, error: Exception,
                 path: str | Path | None = None) -> None:
     now = _now()
@@ -243,8 +264,12 @@ def recover_once(*, limit: int = 10, path: str | Path | None = None) -> int:
                 raise RuntimeError("One or more extracted memories are still pending persistence.")
             processed += 1
         except Exception as exc:
-            stage = "extraction" if job["failed_stage"] == "extraction" and job["payload"].get("extracted") is None else "dedup"
-            service = "extractor" if stage == "extraction" else "deduplication_or_verification"
+            default_stage = (
+                "extraction"
+                if job["failed_stage"] == "extraction" and job["payload"].get("extracted") is None
+                else "dedup"
+            )
+            stage, service = classify_failure(exc, default_stage=default_stage)
             mark_failed(job_id, stage=stage, service=service, error=exc, path=path)
         finally:
             release_claim(job_id, token, path=path)
