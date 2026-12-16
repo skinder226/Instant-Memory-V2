@@ -125,3 +125,31 @@ def test_recovery_resumes_prepared_document_without_repeating_extraction(
     assert recovery_queue.recover_once(path=path) == 1
     assert saved_ids == [stable_memory_id]
     assert recovery_queue.status_snapshot(path=path)["totals"]["completed"] == 1
+
+
+
+def test_checkpoint_stage_updates_failed_service_metadata(tmp_path):
+    path = tmp_path / "stage-checkpoints.sqlite3"
+    job_id = recovery_queue.enqueue_input(
+        "user-1", "I prefer local fault tests.", path=path
+    )
+
+    recovery_queue.update_payload(
+        job_id,
+        {"raw_input": "I prefer local fault tests.", "extracted": [{"content": "fact"}]},
+        stage="verification",
+        path=path,
+    )
+    verification_job = recovery_queue.list_pending(path=path)[0]
+    assert verification_job["failed_stage"] == "verification"
+    assert verification_job["failed_service"] == "judge_model"
+
+    recovery_queue.update_payload(
+        job_id,
+        {"raw_input": "I prefer local fault tests.", "prepared_documents": []},
+        stage="dedup",
+        path=path,
+    )
+    dedup_job = recovery_queue.list_pending(path=path)[0]
+    assert dedup_job["failed_stage"] == "dedup"
+    assert dedup_job["failed_service"] == "dedup_engine"
