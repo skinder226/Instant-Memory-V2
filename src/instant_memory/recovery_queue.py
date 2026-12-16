@@ -135,6 +135,8 @@ def classify_failure(error: Exception | str, *, default_stage: str = "dedup") ->
         "jev", "relationshipverificationunavailable", "openrouter",
     )):
         return "verification", "judge_model"
+    if "dedup" in combined or "deduplication" in combined:
+        return "dedup", "dedup_engine"
     if any(token in combined for token in (
         "nvidia", "groq", "extractor", "apiconnectionerror", "ratelimiterror",
         "internalservererror", "timed out", "timeout", "connectionerror",
