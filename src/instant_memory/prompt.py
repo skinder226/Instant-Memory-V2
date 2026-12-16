@@ -102,6 +102,15 @@ a different type instead of being returned incomplete:
 - Do not invent facts or make unsupported assumptions.
 - Do not extract greetings or meaningless conversation.
 - Split independent facts into separate atomic memories.
+- Split independent facts into separate atomic memories, but do NOT split a
+  single assertion from its purpose, role, scope, or other qualifying phrase.
+  A phrase such as "I use X for Y", "I use X as Y", or "I use X at Z"
+  is one contextualized usage fact: preserve the qualifier in content and
+  represent the relation to the qualifier as an additional relationship.
+  Do not replace a qualified assertion with a shorter generic assertion.
+- Preserve every explicitly stated qualifier even when it changes the role
+  of an entity (for example, a resource used as a primary database, a tool
+  used for a stated purpose, or a technology used in a stated context).
 - Preserve the original meaning and context, including negation, hedging,
   and attribution (see section 4).
 - Remove only exact duplicates within the same input. Preserve conflicting
@@ -126,6 +135,10 @@ a different type instead of being returned incomplete:
   - aliases: alternative names directly supported by the statement, else [].
   - polarity: "positive" or "negative" (see section 4).
   - event_name: for episodic memories only, a concise canonical label for the
+  Every episodic memory describing an identifiable specific event MUST
+  include event_name, even when the event label is only a short noun phrase
+  stated in the source. Reuse the same canonical label when a follow-up
+  refers to that same event. Do not use a generic category such as "Event".
     explicitly described event when one can be identified; otherwise omit it.
     Do not choose from a fixed event vocabulary or invent an event label.
   - depends_on: an object mapping each dependent entity to the entity it
@@ -189,6 +202,11 @@ NAMING AND PREDICATES:
   mentioned the entities. Non-user entities can relate directly to each other.
 - Keep metadata.depends_on separate from relationships: it records explicit
   dependent -> dependency pairs and must not be rewritten as User-centric edges.
+- When a contextual reference such as "there", "then", "that project",
+  or "that meeting" has exactly one explicit antecedent in the same input,
+  resolve it to that antecedent and preserve the relationship in the
+  relevant memory. Do not invent a relation to the speaker when the
+  antecedent is another entity; do not resolve an ambiguous reference.
 - Resolve contextual references and omitted arguments using the full
   discourse context. Resolve a pronoun or adverbial reference only when its
   antecedent is unambiguous; preserve the resolved entity in the content and
