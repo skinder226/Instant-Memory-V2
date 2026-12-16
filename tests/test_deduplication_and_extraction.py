@@ -227,7 +227,7 @@ def test_extraction_keeps_first_person_usage_and_purpose_in_one_memory(monkeypat
             "object": "backend development",
         },
     ]
-    assert saved["semantic_details"] is None
+    assert saved.get("semantic_details") is None
 
 
 def test_extraction_preserves_usage_role_without_generalizing_the_resource(monkeypatch):
