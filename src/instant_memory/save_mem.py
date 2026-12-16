@@ -851,6 +851,10 @@ def _save_extracted_memories(
                 user_id.strip(),
                 speaker,
             )[0]
+            document_metadata = document.setdefault("metadata", {})
+            if isinstance(document_metadata, dict):
+                document_metadata["verification_status"] = "VERIFIED"
+                document_metadata["pipeline_status"] = "UNVERIFIED"
 
             prepared.append((raw_memory, document, None))
         except Exception as exc:
@@ -1012,6 +1016,12 @@ def _save_extracted_memories(
         if document is None:
             raise RuntimeError("Prepared memory has neither a document nor an error.")
         try:
+            # The judge has accepted this candidate. It becomes VERIFIED in
+            # the authoritative store only as the dedup/persistence step runs;
+            # the durable spool retains its UNVERIFIED checkpoint on failure.
+            document_metadata = document.setdefault("metadata", {})
+            if isinstance(document_metadata, dict):
+                document_metadata["pipeline_status"] = "VERIFIED"
             persistence_started = time.monotonic()
             logger.info(
                 "Persistence/deduplication started: memory_id=%s",
