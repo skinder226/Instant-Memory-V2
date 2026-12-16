@@ -80,8 +80,16 @@ def set_fault(
     if service not in _ALLOWED:
         raise HTTPException(status_code=404, detail=f"Unknown service: {service}")
     mode = str(body.get("mode", "error"))
-    if mode not in {"timeout", "http_503", "error"}:
-        raise HTTPException(status_code=422, detail="mode must be timeout, http_503, or error")
+    if mode not in {"timeout", "http_503", "error", "crash"}:
+        raise HTTPException(
+            status_code=422,
+            detail="mode must be timeout, http_503, error, or crash",
+        )
+    if mode == "crash" and service not in {"dedup_engine", "storage"}:
+        raise HTTPException(
+            status_code=422,
+            detail="crash mode is only valid for dedup_engine or storage",
+        )
     remaining = int(body.get("times", 1))
     delay = float(body.get("delay_seconds", 15.0))
     if remaining < 1 or delay < 0:
