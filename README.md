@@ -175,3 +175,51 @@ mutation journals retain full before/after snapshots intentionally for
 recovery; review and outbox documents continue to reference memories by ID.
 Transaction guarantees require a MongoDB topology that supports transactions;
 standalone deployments use the documented journal-recovery fallback instead.
+
+# Durable fault recovery
+
+Raw conversation input is first written to an independent SQLite recovery
+spool before extraction or MongoDB access. The default file is
+`~/.instant_memory/recovery.sqlite3`; set `INSTANT_MEMORY_RECOVERY_DB` to a
+persistent local path or mounted durable volume. SQLite uses WAL mode and
+`synchronous=FULL`. Keep this file on persistent storage and include it in
+your backup plan: a spool on an ephemeral container filesystem is not durable
+across host loss.
+
+Failed extraction, judge verification, deduplication, and MongoDB/secondary
+storage operations remain in the spool as `unverified` jobs. Jobs record the
+failed stage/service, error details, retry count, last attempt, next retry,
+and intermediate extraction/validated-document checkpoints. Retries use
+exponential backoff with jitter, a bounded attempt count, expiring worker
+leases, and stable per-job memory IDs. A completed memory can therefore be
+submitted again after a worker crash without creating a second source record.
+
+A healthy JEV decision that remains rejected after the existing two extractor
+correction attempts is recorded as `rejected`, with the judge reason; it is
+not put into the infrastructure retry loop. Provider outages remain
+`unverified` and are retried.
+
+Run the recovery worker independently:
+
+```powershell
+uv run -m instant_memory.recovery_worker
+```
+
+Run the operational status API (FastAPI is in the development dependency group):
+
+```powershell
+uv run uvicorn instant_memory.recovery_api:app --host 127.0.0.1 --port 8001
+```
+
+Endpoints:
+- `GET /health`
+- `GET /recovery/status` — per-service/stage backlog, oldest pending item,
+  last retry, and queue totals.
+- `GET /recovery/pending?limit=100` — pending job metadata and failure details.
+
+The service status is currently inferred from unresolved recovery jobs
+(`healthy` when none are queued, `degraded` when retries are pending, and
+`down` when jobs reach the dead-letter limit). It is an operational backlog
+signal, not an active network probe of every provider. The API should be
+protected by your deployment's authentication/network controls before
+exposing it outside localhost.
