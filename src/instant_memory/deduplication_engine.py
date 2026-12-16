@@ -2227,11 +2227,10 @@ class DeduplicationEngine:
                     or not other.raw.get("relationships", [])
                     )
                 )
-                or (
-                    candidate.source == "vector"
-                    and vector_similarity >= 0.80
-                    and same_category
-                )
+                # Vector similarity retrieves plausible candidates; it is
+                # not proof that two propositions describe the same fact.
+                # Structural identity must come from shared fact/relationship
+                # evidence, not category plus embedding proximity.
             ) else 0.0
             # A strict relationship superset contains an additional assertion,
             # not merely a richer version of the existing fact. Keep it as a
