@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 import re
 import uuid
 import unicodedata
@@ -274,8 +275,17 @@ class JevClient:
         url: str = DEFAULT_URL,
         model: str = DEFAULT_MODEL,
         timeout: float = 60.0,
+        connect_timeout: float = 10.0,
+        max_transport_retries: int = 1,
     ) -> None:
-        self.api_key, self.url, self.model, self.timeout = api_key, url, model, timeout
+        if timeout <= 0 or connect_timeout <= 0:
+            raise ValueError("JEv timeouts must be positive.")
+        if max_transport_retries < 0:
+            raise ValueError("JEv transport retries cannot be negative.")
+        self.api_key, self.url, self.model = api_key, url, model
+        self.timeout = timeout
+        self.connect_timeout = connect_timeout
+        self.max_transport_retries = max_transport_retries
 
     def build_request(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         incoming = payload.get("incoming")
@@ -530,15 +540,36 @@ class JevClient:
             "questions": questions,
         }
         try:
-            response = requests.post(
-                self.url,
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=request_payload,
-                timeout=self.timeout,
-            )
+            response = None
+            for attempt in range(self.max_transport_retries + 1):
+                try:
+                    response = requests.post(
+                        self.url,
+                        headers={
+                            "Authorization": f"Bearer {self.api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json=request_payload,
+                        # Separate connection establishment from response
+                        # reading. A stalled TLS handshake must not consume the
+                        # full model-response timeout.
+                        timeout=(self.connect_timeout, self.timeout),
+                    )
+                    break
+                except (requests.Timeout, requests.ConnectionError):
+                    if attempt >= self.max_transport_retries:
+                        raise
+                    logger.warning(
+                        "JEv transport attempt %d/%d failed; retrying once "
+                        "(connect_timeout=%.1fs read_timeout=%.1fs).",
+                        attempt + 1,
+                        self.max_transport_retries + 1,
+                        self.connect_timeout,
+                        self.timeout,
+                    )
+                    time.sleep(min(0.5 * (attempt + 1), 1.0))
+            if response is None:
+                raise JevError("JEv request did not produce an HTTP response.")
             if response.status_code == 401:
                 raise JevError(
                     "JEv rejected OPENROUTER_API_KEY (HTTP 401 Unauthorized)"
