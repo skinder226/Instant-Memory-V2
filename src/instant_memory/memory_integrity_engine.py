@@ -336,6 +336,13 @@ class MemoryIntegrityEngine:
         evidence: str,
         repairs: list[dict[str, Any]],
     ) -> None:
+        # Production uses source-level LLM relationship discovery followed by
+        # JEV evidence verification. Do not run the legacy predicate-specific
+        # regex repair catalogue in that mode: it is only an offline fallback
+        # for deployments that have no dynamic discoverer configured.
+        if self._relationship_discoverer is not None:
+            return
+
         memory_type = document.get("memory_type")
         # Parse the claim from the original user evidence, then scope it to
         # this extracted memory by requiring the captured entity/value to occur
