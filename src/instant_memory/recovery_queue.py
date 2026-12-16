@@ -259,11 +259,16 @@ def list_pending(*, limit: int = 100, path: str | Path | None = None) -> list[di
     with _connect(path) as db:
         rows = db.execute("""
             SELECT job_id,user_id,status,failed_stage,failed_service,error_type,error_message,
-                   retry_count,last_attempt_at,next_retry_at,created_at
+                   rejection_reason,payload_json,retry_count,last_attempt_at,next_retry_at,created_at
             FROM recovery_jobs WHERE status IN ('pending','unverified','processing','dead_letter')
             ORDER BY created_at ASC LIMIT ?
         """, (limit,)).fetchall()
-        return [dict(row) for row in rows]
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["payload"] = json.loads(item.pop("payload_json"))
+            items.append(item)
+        return items
 
 
 def recover_once(*, limit: int = 10, path: str | Path | None = None) -> int:
