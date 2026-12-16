@@ -114,10 +114,21 @@ def enqueue_input(user_id: str, raw_input: str, speaker: str = "user",
 
 def update_payload(job_id: str, payload: dict[str, Any],
                    *, stage: str, path: str | Path | None = None) -> None:
+    stage_service = {
+        "extraction": "extractor",
+        "verification": "judge_model",
+        "dedup": "dedup_engine",
+        "storage": "storage",
+    }.get(stage)
     with _connect(path) as db:
         db.execute(
-            "UPDATE recovery_jobs SET payload_json=?, failed_stage=?, updated_at=? WHERE job_id=?",
-            (json.dumps(payload, default=str), stage, _now(), job_id),
+            """
+            UPDATE recovery_jobs
+            SET payload_json=?, failed_stage=?,
+                failed_service=COALESCE(?, failed_service), updated_at=?
+            WHERE job_id=?
+            """,
+            (json.dumps(payload, default=str), stage, stage_service, _now(), job_id),
         )
 
 
