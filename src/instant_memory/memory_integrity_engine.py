@@ -61,9 +61,13 @@ class MemoryIntegrityEngine:
             [str, str, str, list[dict[str, Any]], list[dict[str, Any]]],
             list[dict[str, Any]],
         ] | None = None,
+        entity_discoverer: Callable[
+            [str, str, str, list[dict[str, Any]]], list[dict[str, Any]]
+        ] | None = None,
     ) -> None:
         self._relationship_verifier = relationship_verifier
         self._relationship_discoverer = relationship_discoverer
+        self._entity_discoverer = entity_discoverer
 
     # These patterns cover deterministic, high-precision statements. They are
     # not intended to replace the extractor or infer arbitrary relationships.
@@ -250,6 +254,59 @@ class MemoryIntegrityEngine:
         self._inspect_entities(entities, issues, repairs)
         self._inspect_relationships(relationships, issues, repairs)
         self._apply_evidence_rules(document, entities, relationships, speaker, support_text, repairs)
+        # Recover omitted graph endpoints from the original source before edge
+        # discovery. This is deliberately open-vocabulary: the model proposes
+        # entity labels, while this engine enforces source grounding.
+        if self._entity_discoverer is not None and support_text:
+            try:
+                proposed_entities = self._entity_discoverer(
+                    support_text,
+                    speaker,
+                    str(document.get("memory_type", "")),
+                    entities,
+                )
+                if not isinstance(proposed_entities, list):
+                    raise ValueError("Entity discoverer must return a list.")
+                known = {
+                    self._norm(item.get("name"))
+                    for item in entities if isinstance(item, dict)
+                    and isinstance(item.get("name"), str)
+                }
+                for item in proposed_entities:
+                    if not isinstance(item, dict):
+                        raise ValueError("Entity discovery returned a non-object entity.")
+                    name = item.get("name")
+                    entity_type = item.get("type")
+                    if (
+                        not isinstance(name, str) or not name.strip()
+                        or not isinstance(entity_type, str) or not entity_type.strip()
+                    ):
+                        raise ValueError("Discovered entities require non-empty name and type.")
+                    name = name.strip()
+                    if not self._mentioned(name, support_text):
+                        raise ValueError(
+                            f"Discovered entity {name!r} is not explicitly present in source evidence."
+                        )
+                    key = self._norm(name)
+                    if key in known:
+                        continue
+                    entities.append({"name": name, "type": entity_type.strip()})
+                    known.add(key)
+                    repairs.append(self._repair(
+                        "discover_source_supported_entity",
+                        "entities",
+                        None,
+                        {"name": name, "type": entity_type.strip()},
+                        "Recovered a source-mentioned entity omitted by the initial extraction.",
+                        support_text,
+                    ))
+            except Exception as exc:
+                issues.append(self._issue(
+                    "entity_discovery_unavailable",
+                    f"Entity discovery failed; graph completeness cannot be established: {type(exc).__name__}: {exc}",
+                    "entities",
+                    "blocking",
+                ))
         # Resolve source-supported endpoints on extractor-provided edges before
         # dynamic discovery. Discovery is deliberately restricted to known
         # entities, so an omitted entity endpoint must be repaired first.
@@ -970,7 +1027,7 @@ class MemoryIntegrityEngine:
                     "personal_relationship_missing",
                     "A first-person personal fact has no structured relationship.",
                     "relationships",
-                    "warning",
+                    "blocking" if self._relationship_discoverer is not None else "warning",
                 ))
             polarity = (document.get("metadata") or {}).get("polarity")
             if polarity is not None and polarity not in {"positive", "negative", "uncertain"}:
