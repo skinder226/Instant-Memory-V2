@@ -133,3 +133,46 @@ def test_retry_pending_now_clears_crashed_worker_lease(tmp_path):
     assert item["job_id"] == job_id
     assert item["status"] == "unverified"
     assert item["next_retry_at"] == 0
+
+
+
+def test_crash_injection_requires_explicit_opt_in(monkeypatch):
+    monkeypatch.setenv("INSTANT_MEMORY_FAULTS_URL", "http://127.0.0.1:8765")
+    monkeypatch.delenv("INSTANT_MEMORY_ENABLE_CRASH_TESTS", raising=False)
+    monkeypatch.setattr(
+        fault_injection.requests,
+        "post",
+        lambda *_args, **_kwargs: _Response({
+            "inject": True,
+            "mode": "crash",
+            "remaining": 0,
+        }),
+    )
+
+    with pytest.raises(RuntimeError, match="Crash injection is disabled"):
+        fault_injection.raise_if_configured("dedup_engine")
+
+
+def test_crash_injection_uses_exit_code_86_when_enabled(monkeypatch):
+    class SimulatedExit(Exception):
+        pass
+
+    monkeypatch.setenv("INSTANT_MEMORY_FAULTS_URL", "http://127.0.0.1:8765")
+    monkeypatch.setenv("INSTANT_MEMORY_ENABLE_CRASH_TESTS", "1")
+    monkeypatch.setattr(
+        fault_injection.requests,
+        "post",
+        lambda *_args, **_kwargs: _Response({
+            "inject": True,
+            "mode": "crash",
+            "remaining": 0,
+        }),
+    )
+
+    def fake_exit(code):
+        raise SimulatedExit(code)
+
+    monkeypatch.setattr(fault_injection.os, "_exit", fake_exit)
+    with pytest.raises(SimulatedExit) as error:
+        fault_injection.raise_if_configured("dedup_engine")
+    assert error.value.args == (86,)
