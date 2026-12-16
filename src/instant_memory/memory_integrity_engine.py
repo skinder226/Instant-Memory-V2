@@ -383,7 +383,10 @@ class MemoryIntegrityEngine:
                     continue
                 value = str(number)
 
-            predicate = normalize_relationship_predicate(rule.predicate)
+            # EvidenceRule predicates are canonical graph labels. Preserve their
+            # established spelling here (e.g. DOES_NOT_USE); deduplication
+            # normalizes legacy labels separately.
+            predicate = str(rule.predicate).upper()
 
             # A positive lexical rule can also match the verb inside a
             # negative clause ("do not use Docker"). Before adding a positive
@@ -407,12 +410,12 @@ class MemoryIntegrityEngine:
                 entities, value, self._infer_entity_type(value, predicate),
                 repairs, rule_evidence,
             )
-            related_predicates = {predicate}
+            related_predicates = {predicate, normalize_relationship_predicate(predicate)}
             for positive_predicate, (negative_predicate, _pattern) in self._NEGATIVE_PREDICATES.items():
                 if predicate == positive_predicate:
-                    related_predicates.add(negative_predicate)
-                elif predicate == negative_predicate:
-                    related_predicates.add(positive_predicate)
+                    related_predicates.update({negative_predicate, normalize_relationship_predicate(negative_predicate)})
+                elif predicate in {negative_predicate, normalize_relationship_predicate(negative_predicate)}:
+                    related_predicates.update({positive_predicate, normalize_relationship_predicate(positive_predicate)})
             single_valued = predicate in {"HAS_AGE", "HAS_NAME", "LIVES_IN"}
             matches = [
                 index for index, relation in enumerate(relationships)
@@ -684,9 +687,11 @@ class MemoryIntegrityEngine:
                     or cls._mentioned(object_name, right)
                 ):
                     continue
-                left_tail = left[-35:].rstrip()
+                left_tail = left[-35:]
+                # Preserve the boundary whitespace between negator and cue:
+                # in "do not use", the matched cue starts after "do not ".
                 negated = bool(re.search(
-                    r"\b(?:do not|don't|does not|doesn't|did not|didn't|never|not|isn't|wasn't|won't|can't)\s+(?:[a-z][a-z'-]*\s+){0,2}$",
+                    r"\\b(?:do not|don't|does not|doesn't|did not|didn't|never|not|isn't|wasn't|won't|can't)(?:\\s+(?:[a-z][a-z'-]*)){0,2}\\s*$",
                     left_tail,
                     re.IGNORECASE,
                 )) or cls._contains_negation(match.group(0))
@@ -826,7 +831,7 @@ class MemoryIntegrityEngine:
                     predicate = negative_rewrite[0]
 
                 expected_negative = predicate.startswith(
-                    ("DOES_NOT_", "DID_NOT_", "IS_NOT_")
+                    ("DOES_NOT_", "DID_NOT_", "IS_NOT_", "NOT_")
                 )
                 subject_supported = (
                     self._mentioned(subject, evidence)
@@ -870,7 +875,7 @@ class MemoryIntegrityEngine:
 
         polarities = [
             str(relation.get("predicate", "")).upper().startswith(
-                ("DOES_NOT_", "DID_NOT_", "IS_NOT_")
+                ("DOES_NOT_", "DID_NOT_", "IS_NOT_", "NOT_")
             )
             for relation in relationships if isinstance(relation, dict)
         ]
