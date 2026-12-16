@@ -13,26 +13,6 @@ from collections.abc import Mapping
 from typing import Any
 
 
-_EVENT_NOUNS = (
-    "project review", "design review", "code review", "performance review",
-    "meeting", "review", "appointment", "interview", "conference",
-    "workshop", "presentation", "deployment", "release", "launch",
-    "incident", "trip", "call", "class", "exam", "visit", "session",
-)
-_LEADING_NOISE = {
-    "a", "an", "the", "that", "this", "at", "in", "during", "after",
-    "before", "on", "my", "our", "their", "user", "i", "we",
-    "attended", "attend", "joined", "join", "went", "held", "had",
-    "participated", "participate", "completed", "finished", "did", "do",
-    "does", "not", "never", "was", "cancelled", "canceled", "the",
-    "didn", "doesn",
-}
-_EVENT_STOPWORDS = {
-    "user", "assistant", "the", "a", "an", "at", "in", "on", "during",
-    "after", "before", "that", "this", "my", "our", "their",
-}
-
-
 def _normalize(value: Any) -> str:
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", text)).strip()
@@ -47,32 +27,18 @@ def _digest(prefix: str, user_id: str, anchors: Mapping[str, Any]) -> str:
 
 
 def _event_anchor(memory: Mapping[str, Any], details: Mapping[str, Any]) -> str:
+    """Read the extractor's canonical event label without a fixed event lexicon."""
     metadata = memory.get("metadata")
     metadata = metadata if isinstance(metadata, Mapping) else {}
-    explicit = metadata.get("event_name")
-    if isinstance(explicit, str) and explicit.strip():
-        return _normalize(explicit)
-
-    text = " ".join(
-        str(value or "")
-        for value in (memory.get("summary"), memory.get("content"))
-    ).casefold()
-    for noun in sorted(_EVENT_NOUNS, key=len, reverse=True):
-        match = re.search(
-            r"((?:[a-z0-9][a-z0-9'-]*\s+){0,4})" + re.escape(noun) + r"\b",
-            text,
-        )
-        if not match:
-            continue
-        words = _normalize(match.group(1) + noun).split()
-        while words and words[0] in _LEADING_NOISE:
-            words.pop(0)
-        anchor = " ".join(words)
-        if anchor:
-            return anchor
-
-    context = details.get("context")
-    return _normalize(context) if isinstance(context, str) else ""
+    for value in (
+        metadata.get("event_name"),
+        details.get("event_name"),
+        details.get("name"),
+        details.get("context"),
+    ):
+        if isinstance(value, str) and value.strip():
+            return _normalize(value)
+    return ""
 
 
 def assign_typed_identity(
