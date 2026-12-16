@@ -246,6 +246,61 @@ def test_jev_malformed_response_is_verifier_failure(monkeypatch):
         )
 
 
+def test_jev_retries_one_transient_transport_timeout(monkeypatch):
+    calls = {"count": 0}
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "answers": {
+                    "relationship_0": {
+                        "choice": "supported",
+                        "confidence": 0.99,
+                    }
+                }
+            }
+
+    def post(*_args, **kwargs):
+        calls["count"] += 1
+        assert kwargs["timeout"] == (5.0, 20.0)
+        if calls["count"] == 1:
+            raise requests.ConnectTimeout("temporary TLS handshake timeout")
+        return Response()
+
+    monkeypatch.setattr(
+        "instant_memory.deduplication_engine.requests.post",
+        post,
+    )
+    monkeypatch.setattr(
+        "instant_memory.deduplication_engine.time.sleep",
+        lambda _seconds: None,
+    )
+
+    result = JevClient(
+        "test-key",
+        timeout=20.0,
+        connect_timeout=5.0,
+        max_transport_retries=1,
+    ).verify_relationships(
+        evidence="I use Docker.",
+        speaker="user",
+        memory_type="personal",
+        relationships=[{
+            "subject": "User",
+            "predicate": "USES",
+            "object": "Docker",
+        }],
+    )
+
+    assert calls["count"] == 2
+    assert result[0]["verdict"] == "supported"
+
+
 def test_jev_timeout_is_verifier_failure(monkeypatch):
     def timeout(*_args, **_kwargs):
         raise requests.Timeout("test timeout")
