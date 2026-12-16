@@ -1111,6 +1111,12 @@ def save_memory(
         print("[yellow]No useful memories were extracted.[/yellow]")
         return []
 
+    for index, item in enumerate(extracted):
+        if isinstance(item, dict):
+            item["memory_id"] = str(uuid5(
+                NAMESPACE_URL, f"instant-memory-recovery:{job_id}:{index}"
+            ))
+
     recovery_queue.update_payload(
         job_id,
         {"raw_input": user_input, "speaker": speaker, "extracted": extracted},
