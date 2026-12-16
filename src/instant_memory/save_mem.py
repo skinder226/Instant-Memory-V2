@@ -219,6 +219,7 @@ def _validate_memory_with_corrections(
         unavailable_codes = {
             "relationship_verification_unavailable",
             "relationship_discovery_unavailable",
+            "entity_discovery_unavailable",
         }
         if any(issue.get("code") in unavailable_codes for issue in blocking):
             details = "; ".join(
