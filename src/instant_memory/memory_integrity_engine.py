@@ -50,7 +50,7 @@ class IntegrityResult:
 class MemoryIntegrityEngine:
     """Validate entity/relationship integrity and typed-memory invariants."""
 
-    VERSION = "3.0"
+    VERSION = "3.1"
 
     def __init__(
         self,
