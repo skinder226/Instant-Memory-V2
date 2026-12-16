@@ -458,7 +458,12 @@ def _start_background_sync() -> None:
     global _background_thread, _recovery_thread
 
     with _background_lock:
-        if _recovery_thread is None or not _recovery_thread.is_alive():
+        disable_recovery = os.getenv(
+            "INSTANT_MEMORY_DISABLE_BACKGROUND_RECOVERY", ""
+        ).strip().casefold() in {"1", "true", "yes", "on"}
+        if not disable_recovery and (
+            _recovery_thread is None or not _recovery_thread.is_alive()
+        ):
             _recovery_thread = threading.Thread(
                 name="instant-memory-recovery",
                 target=recovery_queue.run_recovery_worker,
