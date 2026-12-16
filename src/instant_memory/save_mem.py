@@ -76,6 +76,8 @@ def _verify_relationships_with_jev(
 ) -> list[dict[str, Any]]:
     """Use the configured JEV Decisions model for semantic relationship checks."""
     timeout = float(os.getenv("JEV_TIMEOUT_SECONDS", "60"))
+    connect_timeout = float(os.getenv("JEV_CONNECT_TIMEOUT_SECONDS", "10"))
+    transport_retries = int(os.getenv("JEV_TRANSPORT_RETRIES", "1"))
     client = JevClient(
         os.getenv("OPENROUTER_API_KEY", ""),
         url=os.getenv(
@@ -83,6 +85,8 @@ def _verify_relationships_with_jev(
         ),
         model=os.getenv("JEV_MODEL", JevClient.DEFAULT_MODEL),
         timeout=timeout,
+        connect_timeout=connect_timeout,
+        max_transport_retries=transport_retries,
     )
     started = time.monotonic()
     logger.info(
