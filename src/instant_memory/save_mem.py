@@ -22,6 +22,7 @@ import traceback
 from copy import deepcopy
 from typing import Any
 from .memory_integrity_engine import MemoryIntegrityEngine
+from . import recovery_queue
 from .identity_resolution import assign_typed_identity
 from dotenv import load_dotenv
 from rapidfuzz import fuzz
@@ -66,6 +67,7 @@ logging.basicConfig(
 
 _background_stop = threading.Event()
 _background_thread: threading.Thread | None = None
+_recovery_thread: threading.Thread | None = None
 _background_lock = threading.Lock()
 logger = logging.getLogger(__name__)
 def _verify_relationships_with_jev(
@@ -444,8 +446,8 @@ def _timed_input(
 
 
 def _start_background_sync() -> None:
-    """Start the outbox worker once for this terminal process."""
-    global _background_thread
+    """Start outbox and durable recovery workers once per process."""
+    global _background_thread, _recovery_thread
 
     with _background_lock:
         if _background_thread is not None and _background_thread.is_alive():
@@ -460,6 +462,15 @@ def _start_background_sync() -> None:
             daemon=True,
         )
         _background_thread.start()
+
+        if _recovery_thread is None or not _recovery_thread.is_alive():
+            _recovery_thread = threading.Thread(
+                name="instant-memory-recovery",
+                target=recovery_queue.run_recovery_worker,
+                args=(_background_stop,),
+                daemon=True,
+            )
+            _recovery_thread.start()
 
 
 def _stop_background_sync() -> None:
@@ -1067,26 +1078,64 @@ def save_memory(
         ):
             raise ValueError("source_reliability must be a number between 0 and 1.")
 
+    # Persist raw input before contacting the extractor or database.
+    job_id = recovery_queue.enqueue_input(
+        user_id.strip(), user_input, speaker=speaker
+    )
     _start_background_sync()
 
     extraction_started = time.monotonic()
     logger.info("Extraction started: speaker=%s input_chars=%d", speaker, len(user_input))
-    with timed_stage("Memory extraction", detail=f"{len(user_input)} input characters"):
-        extracted = extract_memories(user_input, speaker=speaker)
+    try:
+        with timed_stage("Memory extraction", detail=f"{len(user_input)} input characters"):
+            extracted = extract_memories(user_input, speaker=speaker)
+    except Exception as exc:
+        recovery_queue.mark_failed(
+            job_id, stage="extraction", service="extractor", error=exc
+        )
+        logger.exception("Extraction failed; raw input retained for recovery.")
+        return [{
+            "status": "unverified",
+            "job_id": job_id,
+            "failed_stage": "extraction",
+            "failed_service": "extractor",
+            "error": repr(exc),
+        }]
+
     logger.info(
         "Extraction completed: memories=%d ms=%d",
         len(extracted), int((time.monotonic() - extraction_started) * 1000),
     )
     if not extracted:
+        recovery_queue.complete(job_id)
         print("[yellow]No useful memories were extracted.[/yellow]")
         return []
-    return _save_extracted_memories(
-        user_id,
-        user_input,
-        extracted,
-        speaker,
-        source_reliability,
+
+    recovery_queue.update_payload(
+        job_id,
+        {"raw_input": user_input, "speaker": speaker, "extracted": extracted},
+        stage="dedup",
     )
+    outcomes = _save_extracted_memories(
+        user_id, user_input, extracted, speaker, source_reliability
+    )
+    failures = [
+        item for item in outcomes
+        if item.get("status") in {"failed", "unverified"}
+    ]
+    if failures:
+        error = RuntimeError(
+            "; ".join(str(item.get("error", "save pending")) for item in failures)
+        )
+        recovery_queue.mark_failed(
+            job_id, stage="dedup", service="deduplication_or_verification",
+            error=error,
+        )
+        for item in outcomes:
+            item.setdefault("job_id", job_id)
+    else:
+        recovery_queue.complete(job_id)
+    return outcomes
 
 
 def _prompt_due_reviews(user_id: str) -> None:
