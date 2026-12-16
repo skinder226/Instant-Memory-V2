@@ -299,7 +299,12 @@ def recover_once(*, limit: int = 10, path: str | Path | None = None) -> int:
             prepared = payload.get("prepared_documents")
             if prepared is not None:
                 from .memory_service import save_memory
-                outcomes = [save_memory(document) for document in prepared]
+                outcomes = []
+                for document in prepared:
+                    metadata = document.setdefault("metadata", {})
+                    if isinstance(metadata, dict):
+                        metadata["pipeline_status"] = "VERIFIED"
+                    outcomes.append(save_memory(document))
             else:
                 outcomes = _save_extracted_memories(
                     job["user_id"], payload["raw_input"], extracted,
