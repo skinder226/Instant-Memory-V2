@@ -71,6 +71,46 @@ def decide_age(incoming, existing):
     return engine._decide(incoming, evidence)
 
 
+def test_age_does_not_match_name_as_a_review_candidate():
+    incoming = make_age_memory("age-24", 24)
+    existing = MemorySchema.model_validate({
+        "memory_id": "user-name-alex",
+        "user_id": "age-test-user",
+        "memory_type": "personal",
+        "content": "The user's name is Alex.",
+        "summary": "User's name is Alex",
+        "category": "Personal Information",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Alex", "type": "Person"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "HAS_NAME",
+            "object": "Alex",
+        }],
+        "confidence": 0.99,
+        "importance": 0.7,
+        "stability": "stable",
+        "reusability": "high",
+    })
+    engine = object.__new__(DeduplicationEngine)
+    candidate = MemoryCandidate(
+        _record(existing.model_dump(mode="python")),
+        "vector",
+        0.875,
+    )
+
+    evaluation = engine._evaluate(incoming, [candidate])
+    decision = engine._decide(incoming, evaluation)
+
+    assert evaluation.records[0].semantic >= 0.80
+    assert evaluation.records[0].structural == 0.0
+    assert not evaluation.records[0].complementary_relationships
+    assert decision.operation == "new"
+    assert decision.target_memory_id is None
+
+
 def test_different_ages_are_not_duplicates():
     old = make_age_memory("age-18", 18)
     new = make_age_memory("age-19", 19)
