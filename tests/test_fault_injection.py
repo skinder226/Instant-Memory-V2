@@ -2,6 +2,7 @@ import json
 
 import pytest
 from pymongo.errors import ServerSelectionTimeoutError
+from fastapi.testclient import TestClient
 
 from instant_memory import fault_injection, fault_simulator, recovery_queue
 
@@ -176,3 +177,53 @@ def test_crash_injection_uses_exit_code_86_when_enabled(monkeypatch):
     with pytest.raises(SimulatedExit) as error:
         fault_injection.raise_if_configured("dedup_engine")
     assert error.value.args == (86,)
+
+
+
+def test_local_mock_api_implements_chat_and_openrouter_decisions_contracts():
+    client = TestClient(fault_simulator.app)
+    headers = {"X-Fault-Token": "local-test-token"}
+
+    chat = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "local-mock-model",
+            "messages": [
+                {"role": "system", "content": "Extract memories from the input."},
+                {"role": "user", "content": "I use Python."},
+            ],
+        },
+    )
+    assert chat.status_code == 200
+    assert json.loads(chat.json()["choices"][0]["message"]["content"])["memories"]
+
+    judge = client.post(
+        "/api/alpha/decisions",
+        json={"questions": {"relationship_0": {}, "action": {}, "target_memory_id": {}}},
+    )
+    assert judge.status_code == 200
+    answers = judge.json()["answers"]
+    assert answers["relationship_0"]["choice"] == "supported"
+    assert answers["action"]["choice"] == "coexist"
+    assert answers["target_memory_id"]["choice"] == "none"
+
+    client.post("/__admin/reset", headers=headers)
+
+
+def test_local_mock_api_consumes_provider_fault_only_the_configured_number_of_times():
+    client = TestClient(fault_simulator.app)
+    headers = {"X-Fault-Token": "local-test-token"}
+    configured = client.post(
+        "/__admin/faults/judge_model",
+        headers=headers,
+        json={"mode": "http_503", "times": 1},
+    )
+    assert configured.status_code == 200
+
+    request_body = {"questions": {"relationship_0": {}}}
+    first = client.post("/api/alpha/decisions", json=request_body)
+    second = client.post("/api/alpha/decisions", json=request_body)
+
+    assert first.status_code == 503
+    assert second.status_code == 200
+    client.post("/__admin/reset", headers=headers)
