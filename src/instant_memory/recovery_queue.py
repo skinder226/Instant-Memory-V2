@@ -255,9 +255,21 @@ def recover_once(*, limit: int = 10, path: str | Path | None = None) -> int:
                         ))
                 payload["extracted"] = extracted
                 update_payload(job_id, payload, stage="dedup", path=path)
-            outcomes = _save_extracted_memories(
-                job["user_id"], payload["raw_input"], extracted, payload["speaker"], quiet=True
-            )
+            prepared = payload.get("prepared_documents")
+            if prepared is not None:
+                from .memory_service import save_memory
+                outcomes = [save_memory(document) for document in prepared]
+            else:
+                outcomes = _save_extracted_memories(
+                    job["user_id"], payload["raw_input"], extracted,
+                    payload["speaker"], quiet=True,
+                    checkpoint=lambda documents: update_payload(
+                        job_id,
+                        {**payload, "prepared_documents": documents},
+                        stage="dedup",
+                        path=path,
+                    ),
+                )
             if not outcomes or all(item.get("status") not in {"failed", "unverified"} for item in outcomes):
                 complete(job_id, path=path)
             else:
