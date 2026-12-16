@@ -1057,6 +1057,8 @@ def save_memory(
     speaker: str = "user",
     *,
     source_reliability: float | None = None,
+    *,
+    idempotency_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Extract and save memories, optionally attaching caller-trusted reliability.
 
@@ -1090,7 +1092,8 @@ def save_memory(
 
     # Persist raw input before contacting the extractor or database.
     job_id = recovery_queue.enqueue_input(
-        user_id.strip(), user_input, speaker=speaker
+        user_id.strip(), user_input, speaker=speaker,
+        idempotency_key=idempotency_key,
     )
     _start_background_sync()
 
@@ -1129,7 +1132,10 @@ def save_memory(
 
     recovery_queue.update_payload(
         job_id,
-        {"raw_input": user_input, "speaker": speaker, "extracted": extracted},
+        {
+            "raw_input": user_input, "speaker": speaker,
+            "source_reliability": source_reliability, "extracted": extracted,
+        },
         stage="dedup",
     )
     def _checkpoint_prepared(documents: list[dict[str, Any]]) -> None:
@@ -1138,8 +1144,9 @@ def save_memory(
             {
                 "raw_input": user_input,
                 "speaker": speaker,
+                "source_reliability": source_reliability,
                 "extracted": extracted,
-                "prepared_documents": documents,
+                **({"prepared_documents": documents} if documents else {}),
             },
             stage="dedup",
         )
