@@ -21,6 +21,7 @@ import time
 import traceback
 from copy import deepcopy
 from typing import Any
+from uuid import uuid5, NAMESPACE_URL
 from .memory_integrity_engine import MemoryIntegrityEngine
 from . import recovery_queue
 from .identity_resolution import assign_typed_identity
