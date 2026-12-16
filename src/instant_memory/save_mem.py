@@ -1168,7 +1168,7 @@ def save_memory(
             "raw_input": user_input, "speaker": speaker,
             "source_reliability": source_reliability, "extracted": extracted,
         },
-        stage="dedup",
+        stage="verification",
     )
     def _checkpoint_prepared(documents: list[dict[str, Any]]) -> None:
         recovery_queue.update_payload(
