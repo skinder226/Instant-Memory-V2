@@ -384,6 +384,23 @@ class MemoryIntegrityEngine:
                 value = str(number)
 
             predicate = normalize_relationship_predicate(rule.predicate)
+
+            # A positive lexical rule can also match the verb inside a
+            # negative clause ("do not use Docker"). Before adding a positive
+            # edge, check whether this exact object is governed by the
+            # corresponding negative construction in its own clause.
+            negative_for_positive = self._NEGATIVE_PREDICATES.get(predicate)
+            if (
+                negative_for_positive is not None
+                and self._cue_applies_to_object(
+                    evidence,
+                    value,
+                    (negative_for_positive[1],),
+                    expected_negative=True,
+                )
+            ):
+                continue
+
             expected = {"subject": rule.subject, "predicate": predicate, "object": value}
             self._ensure_entity(entities, rule.subject, rule.subject_type, repairs, rule_evidence)
             self._ensure_entity(
