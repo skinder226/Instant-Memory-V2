@@ -1356,6 +1356,7 @@ def test_graph_candidate_search_includes_dependency_entities_and_direction():
     class GraphSession:
         def __init__(self):
             self.params = None
+            self.query = None
 
         def __enter__(self):
             return self
@@ -1363,7 +1364,8 @@ def test_graph_candidate_search_includes_dependency_entities_and_direction():
         def __exit__(self, *_args):
             return False
 
-        def run(self, _query, **params):
+        def run(self, query, **params):
+            self.query = query
             self.params = params
             return []
 
@@ -1406,7 +1408,42 @@ def test_graph_candidate_search_includes_dependency_entities_and_direction():
         "backend development",
     ]
     assert graph.current_session.params["predicates"] == ["DEPENDS_ON"]
+    assert graph.current_session.query.timeout == 15.0
 
+
+
+def test_pinecone_candidate_query_receives_explicit_timeout():
+    class Cursor(list):
+        def limit(self, _count):
+            return self
+
+        def sort(self, *_args):
+            return self
+
+    class Memories:
+        def find(self, *_args, **_kwargs):
+            return Cursor()
+
+    class Pinecone:
+        def __init__(self):
+            self.query_kwargs = None
+
+        def query(self, **kwargs):
+            self.query_kwargs = kwargs
+            return {"matches": []}
+
+    engine = object.__new__(DeduplicationEngine)
+    pinecone = Pinecone()
+    engine.memories = Memories()
+    engine.candidate_limit = 5
+    engine.pinecone = pinecone
+    engine.embedding_function = lambda _text: [0.1, 0.2]
+    engine.neo4j = None
+    engine.vector_min_score = 0.0
+
+    engine._find_candidates(memory("incoming", "I work at Google."))
+
+    assert pinecone.query_kwargs["timeout"] == 15.0
 
 def test_connected_memories_sharing_context_entity_are_withheld_on_jev_failure(
     monkeypatch,
