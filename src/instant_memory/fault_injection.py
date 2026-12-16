@@ -50,6 +50,19 @@ def raise_if_configured(stage: str) -> None:
     delay = max(0.0, min(float(fault.get("delay_seconds", 0)), 120.0))
     logger.error("Injecting test fault: stage=%s mode=%s", stage, mode)
 
+    if mode == "crash":
+        if os.getenv("INSTANT_MEMORY_ENABLE_CRASH_TESTS", "").strip().casefold() not in {
+            "1", "true", "yes", "on"
+        }:
+            raise RuntimeError(
+                "Crash injection is disabled; set INSTANT_MEMORY_ENABLE_CRASH_TESTS=1 "
+                "only in a disposable local test process."
+            )
+        logger.critical(
+            "Simulating abrupt process termination at stage=%s; exit_code=86", stage
+        )
+        os._exit(86)
+
     if mode == "timeout":
         if delay:
             time.sleep(delay)
