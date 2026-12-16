@@ -1057,7 +1057,6 @@ def save_memory(
     speaker: str = "user",
     *,
     source_reliability: float | None = None,
-    *,
     idempotency_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Extract and save memories, optionally attaching caller-trusted reliability.
