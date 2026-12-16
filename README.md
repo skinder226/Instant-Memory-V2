@@ -223,3 +223,142 @@ The service status is currently inferred from unresolved recovery jobs
 signal, not an active network probe of every provider. The API should be
 protected by your deployment's authentication/network controls before
 exposing it outside localhost.
+
+## Local fault simulation (no LLM-provider quota)
+
+A local FastAPI server can impersonate the NVIDIA-compatible chat endpoint and
+OpenRouter Decisions endpoint. It returns deterministic mock extraction and
+verification responses, or injects configured one-shot failures. Pipeline
+hooks can also simulate deduplication and MongoDB storage failures. The
+simulator does not call NVIDIA, OpenRouter, Google, or Pinecone.
+
+Install the development dependencies if needed:
+
+```powershell
+uv sync --group dev
+```
+
+Start the simulator in **Terminal 1** (bind it to localhost only):
+
+```powershell
+uv run uvicorn instant_memory.fault_simulator:app --host 127.0.0.1 --port 8765
+```
+
+In **Terminal 2**, configure the application to use the local mock providers.
+Use a separate MongoDB database so test memories do not mix with real data.
+Keep your existing `MONGODB_URI` if it points to your MongoDB cluster, but
+override `MONGODB_DB` as shown:
+
+```powershell
+$env:Mem_llm_Api = "local-mock"
+$env:MEM_LLM_MODEL = "local-mock-model"
+$env:MEM_LLM_BASE_URL = "http://127.0.0.1:8765/v1"
+$env:MEM_LLM_TIMEOUT_SECONDS = "3"
+$env:OPENROUTER_API_KEY = "local-mock"
+$env:JEV_API_URL = "http://127.0.0.1:8765/api/alpha/decisions"
+$env:JEV_URL = "http://127.0.0.1:8765/api/alpha/decisions"
+$env:JEV_TIMEOUT_SECONDS = "2"
+$env:JEV_CONNECT_TIMEOUT_SECONDS = "1"
+$env:JEV_TRANSPORT_RETRIES = "0"
+$env:INSTANT_MEMORY_FAULTS_URL = "http://127.0.0.1:8765"
+$env:FAULT_SIMULATOR_TOKEN = "local-test-token"
+$env:MONGODB_DB = "instant_memory_fault_test"
+Remove-Item Env:GOOGLE_API_KEY -ErrorAction SilentlyContinue
+Remove-Item Env:PINECONE_API_KEY -ErrorAction SilentlyContinue
+Remove-Item Env:EMBEDDING_API_KEY -ErrorAction SilentlyContinue
+Remove-Item Env:NEO4J_URI -ErrorAction SilentlyContinue
+```
+
+The local mock returns one generic source-grounded semantic memory for any
+submitted sentence. It is designed to exercise the pipeline and recovery
+behavior, not to evaluate extraction quality. Disable Pinecone and Neo4j for
+these tests; the deduplication failure is injected at the application boundary.
+
+### Configure a fault
+
+All admin requests require the local token:
+
+```powershell
+$headers = @{ "X-Fault-Token" = "local-test-token" }
+```
+
+**Test 4 — OpenRouter/JEV timeout** (set the timeout longer than the
+application's 2-second JEV timeout):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/__admin/faults/judge_model" -Headers $headers -ContentType "application/json" -Body '{"mode":"timeout","delay_seconds":10,"times":1}'
+```
+
+**Test 5 — Deduplication failure:**
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/__admin/faults/dedup_engine" -Headers $headers -ContentType "application/json" -Body '{"mode":"error","times":1}'
+```
+
+**Test 6 — MongoDB storage failure:** the simulated MongoDB connection error is
+retryable inside the save adapter, so inject four consecutive failures (the
+adapter makes four attempts):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/__admin/faults/storage" -Headers $headers -ContentType "application/json" -Body '{"mode":"error","times":4}'
+```
+
+After configuring one scenario, submit a sentence in Terminal 2:
+
+```powershell
+uv run -m instant_memory.save_mem
+```
+
+Expected: the input remains in the SQLite recovery queue as `unverified`,
+with its failed stage/service, error details, retry count, and checkpoint.
+The simulator consumes only the configured number of failures. Once consumed,
+recovery can use the normal mock responses and your separate test MongoDB.
+
+### Inspect and recover
+
+Start the existing recovery status API in **Terminal 3**:
+
+```powershell
+uv run uvicorn instant_memory.recovery_api:app --host 127.0.0.1 --port 8001
+```
+
+Inspect jobs:
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8001/recovery/status" | ConvertTo-Json -Depth 8
+Invoke-RestMethod "http://127.0.0.1:8001/recovery/pending?limit=20" | ConvertTo-Json -Depth 10
+```
+
+Then run the recovery worker in **Terminal 4**:
+
+```powershell
+uv run -m instant_memory.recovery_worker --interval 1
+```
+
+For **Test 7 — process crash**, first submit a memory with either the dedup or
+storage fault enabled. Stop the foreground application. If it was terminated
+before it could record the failure or release its lease, tell the simulator to
+make queued jobs immediately due (only after the foreground process and any
+other recovery worker have stopped):
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/__admin/recovery/retry-now" -Headers $headers
+```
+
+Restart the recovery worker. The worker resumes from the extracted/prepared
+checkpoint and uses the stable memory ID derived from the original queue job.
+Check the separate test database for one memory record, not multiple copies.
+
+Reset simulator faults between scenarios:
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/__admin/reset" -Headers $headers
+```
+
+**Important:** The simulator must remain bound to `127.0.0.1`; do not expose
+its admin routes to a network. The storage fault is injected immediately
+before the deduplication engine is called, so it tests queue classification
+and recovery behavior; it is not a substitute for testing a real MongoDB
+server outage. A real MongoDB outage can additionally be tested by temporarily
+pointing `MONGODB_URI` at an unavailable local port, then restoring the valid
+URI before recovery.
