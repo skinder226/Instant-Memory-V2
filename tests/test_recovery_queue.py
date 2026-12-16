@@ -12,6 +12,8 @@ def test_durable_queue_records_and_completes_input(tmp_path):
     assert pending[0]["failed_stage"] == "extraction"
     assert pending[0]["failed_service"] == "extractor"
 
+    with recovery_queue._connect(path) as db:
+        db.execute("UPDATE recovery_jobs SET next_retry_at=0 WHERE job_id=?", (job_id,))
     claimed = recovery_queue.claim_due(path=path)
     assert len(claimed) == 1
     assert claimed[0]["payload"]["raw_input"] == "I use Python."
