@@ -336,19 +336,30 @@ Then run the recovery worker in **Terminal 4**:
 uv run -m instant_memory.recovery_worker --interval 1
 ```
 
-For **Test 7 — process crash**, first submit a memory with either the dedup or
-storage fault enabled. Stop the foreground application. If it was terminated
-before it could record the failure or release its lease, tell the simulator to
-make queued jobs immediately due (only after the foreground process and any
-other recovery worker have stopped):
+For **Test 7 — abrupt process crash**, enable crash injection in Terminal 2:
+
+```powershell
+$env:INSTANT_MEMORY_ENABLE_CRASH_TESTS = "1"
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/__admin/faults/dedup_engine" -Headers $headers -ContentType "application/json" -Body '{"mode":"crash","times":1}'
+uv run -m instant_memory.save_mem
+```
+
+Submit a sentence. The foreground Python process should terminate immediately
+with exit code 86 after extraction, verification, and the prepared-document
+checkpoint have been written to SQLite. This is an intentional hard exit; it
+will not run Python cleanup handlers.
+
+After the process has stopped, use the still-running simulator to clear the
+stale lease and make the job immediately due:
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/__admin/recovery/retry-now" -Headers $headers
 ```
 
-Restart the recovery worker. The worker resumes from the extracted/prepared
-checkpoint and uses the stable memory ID derived from the original queue job.
-Check the separate test database for one memory record, not multiple copies.
+Start the recovery worker again. It should load the prepared document from the
+original SQLite job and save it using the same stable memory ID. Check the
+separate test database for one memory record, not multiple copies. Do not call
+`retry-now` while a foreground save or another recovery worker is still active.
 
 Reset simulator faults between scenarios:
 
