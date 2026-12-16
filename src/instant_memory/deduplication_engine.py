@@ -5071,8 +5071,9 @@ class DeduplicationEngine:
                 if not isinstance(relation, Mapping):
                     continue
                 predicate = _dedup_predicate(str(relation.get("predicate", "")))
-                if predicate in _MULTI_VALUE_PREDICATES:
-                    continue
+                # Do not exclude relationships using a hardcoded multi-value
+                # predicate list. JEV evaluates whether different values can
+                # coexist for this predicate in their source context.
                 key = (
                     _normalise_entity(str(relation.get("subject", ""))),
                     predicate,
