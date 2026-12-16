@@ -686,6 +686,16 @@ def extract_memories(
             "Memory extractor must return a JSON array, a memories envelope, "
             "or a single memory object."
         )
+    # Keep the extractor's output aligned with the universal memory schema:
+    # optional type-specific extensions are explicit nulls when inapplicable,
+    # rather than disappearing depending on which keys the model emitted.
+    for memory in parsed:
+        if not isinstance(memory, dict):
+            continue
+        memory.setdefault("episodic_details", None)
+        memory.setdefault("semantic_details", None)
+        memory.setdefault("procedural_details", None)
+
     return deduplicate_extracted_memories(parsed)
 
 
