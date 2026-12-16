@@ -265,10 +265,10 @@ $env:INSTANT_MEMORY_FAULTS_URL = "http://127.0.0.1:8765"
 $env:FAULT_SIMULATOR_TOKEN = "local-test-token"
 $env:INSTANT_MEMORY_DISABLE_BACKGROUND_RECOVERY = "1"
 $env:MONGODB_DB = "instant_memory_fault_test"
-Remove-Item Env:GOOGLE_API_KEY -ErrorAction SilentlyContinue
-Remove-Item Env:PINECONE_API_KEY -ErrorAction SilentlyContinue
-Remove-Item Env:EMBEDDING_API_KEY -ErrorAction SilentlyContinue
-Remove-Item Env:NEO4J_URI -ErrorAction SilentlyContinue
+$env:GOOGLE_API_KEY = ""
+$env:PINECONE_API_KEY = ""
+$env:EMBEDDING_API_KEY = ""
+$env:NEO4J_URI = ""
 ```
 
 The local mock returns one generic source-grounded semantic memory for any
