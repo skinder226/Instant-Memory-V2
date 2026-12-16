@@ -47,6 +47,7 @@ def _connect(path: str | Path | None = None) -> sqlite3.Connection:
             failed_service TEXT NOT NULL,
             error_type TEXT,
             error_message TEXT,
+            rejection_reason TEXT,
             payload_json TEXT NOT NULL,
             retry_count INTEGER NOT NULL DEFAULT 0,
             max_retries INTEGER NOT NULL,
@@ -93,8 +94,8 @@ def enqueue_input(user_id: str, raw_input: str, speaker: str = "user",
             INSERT INTO recovery_jobs
             (job_id,idempotency_key,user_id,status,failed_stage,failed_service,
              payload_json,retry_count,max_retries,created_at,updated_at,next_retry_at)
-            VALUES (?,?,?,'pending','extraction','extractor',?,0,?,?,?,0)
-        """, (job_id, key, user_id, json.dumps(payload), MAX_RETRIES, now, now))
+            VALUES (?,?,?,'pending','extraction','extractor',?,0,?,?,?,?)
+        """, (job_id, key, user_id, json.dumps(payload), MAX_RETRIES, now, now, time.time() + 180))
         db.execute("""
             INSERT INTO recovery_events
             (job_id,from_status,to_status,stage,service,detail,created_at)
@@ -120,7 +121,9 @@ def classify_failure(error: Exception | str, *, default_stage: str = "dedup") ->
     if any(token in combined for token in (
         "jev", "relationshipverificationunavailable", "openrouter",
         "requests.timeout", "connecttimeout", "readtimeout", "http 5",
-        "status_code=5", "service unavailable",
+        "status_code=5", "service unavailable", "timed out", "timeout",
+        "connectionerror", "apiconnectionerror", "ratelimiterror",
+        "internalservererror", "bad gateway", "gateway timeout",
     )):
         return "verification", "judge_model"
     if any(token in combined for token in (
@@ -157,6 +160,28 @@ def mark_failed(job_id: str, *, stage: str, service: str, error: Exception,
             (job_id,from_status,to_status,stage,service,detail,created_at)
             VALUES (?,?,?,?,?,?,?)
         """, (job_id, row["status"], status, stage, service, str(error)[:1000], now))
+
+
+def mark_rejected(job_id: str, reason: str, *, path: str | Path | None = None) -> None:
+    """Record a healthy judge's final rejection; do not retry it as an outage."""
+    now = _now()
+    with _connect(path) as db:
+        row = db.execute(
+            "SELECT status,failed_stage,failed_service FROM recovery_jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        if not row:
+            return
+        db.execute("""
+            UPDATE recovery_jobs SET status='rejected',rejection_reason=?,
+              error_message=?,updated_at=?,lease_until=NULL,lease_token=NULL
+            WHERE job_id=?
+        """, (reason[:4000], reason[:4000], now, job_id))
+        db.execute("""
+            INSERT INTO recovery_events
+            (job_id,from_status,to_status,stage,service,detail,created_at)
+            VALUES (?,?,'rejected',?,?,?,?)
+        """, (job_id, row["status"], row["failed_stage"], "judge_model", reason[:1000], now))
 
 
 def complete(job_id: str, path: str | Path | None = None) -> None:
