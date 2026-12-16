@@ -700,18 +700,8 @@ _SINGLE_VALUE_PREDICATES = {
     "HAS_ADDRESS",
     "HAS_AGE"
 }
-_MULTI_VALUE_PREDICATES = {
-    "LIKES",
-    "KNOWS",
-    "USES",
-    "SPEAKS",
-    "INTERESTED_IN",
-    "MEMBER_OF",
-    "USED_FOR",
-    "SERVES_AS",
-    "USES_FOR",
-    "USES_AS",
-}
+# Cardinality is not inferred from a closed predicate vocabulary. Unknown
+# predicates are escalated to JEV before a conflict is resolved.
 
 
 _INVERSE_PREDICATES = {
@@ -2742,11 +2732,7 @@ class DeduplicationEngine:
                 conflict_type = (
                     "single_valued"
                     if key[1] in _SINGLE_VALUE_PREDICATES
-                    else (
-                        "multi_valued"
-                        if key[1] in _MULTI_VALUE_PREDICATES
-                        else "potentially_single_valued"
-                    )
+                    else "potentially_single_valued"
                 )
                 if key[1] == "HAS_NAME":
                     return ContradictionResult(
