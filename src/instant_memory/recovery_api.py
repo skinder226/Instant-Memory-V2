@@ -7,6 +7,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Query
 
 from .recovery_queue import list_pending, status_snapshot
+from .memory_service import outbox_stats
 
 app = FastAPI(title="Instant-Memory Recovery Status", version="1.0.0")
 
@@ -40,7 +41,31 @@ def recovery_status() -> dict:
             "waiting": waiting,
             "dead_letter": dead,
         }
-    return {"services": services, "queue": snapshot["totals"], "by_service_and_stage": rows}
+    try:
+        outbox = outbox_stats()
+        secondary_waiting = 0
+        for target in ("pinecone", "neo4j"):
+            target_stats = outbox.get(target, {})
+            counts = target_stats.get("counts", {})
+            secondary_waiting += sum(
+                int(counts.get(state, 0))
+                for state in ("pending", "processing", "failed")
+            )
+        if secondary_waiting:
+            services["storage"]["status"] = "degraded"
+            services["storage"]["secondary_sync_waiting"] = secondary_waiting
+    except Exception as exc:
+        # If MongoDB is unavailable, its outbox cannot be inspected. The
+        # independent SQLite queue still reports the affected source inputs.
+        outbox = {"status": "unavailable", "error": type(exc).__name__}
+        services["storage"]["status"] = "down"
+
+    return {
+        "services": services,
+        "queue": snapshot["totals"],
+        "by_service_and_stage": rows,
+        "secondary_sync": outbox,
+    }
 
 
 @app.get("/recovery/pending")
