@@ -6,6 +6,7 @@ from instant_memory.deduplication_engine import (
     normalize_relationship_predicate,
 )
 from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
+from instant_memory.identity_resolution import assign_typed_identity
 from instant_memory.schema import MemorySchema
 
 
@@ -14,6 +15,26 @@ def test_relationship_polarity_normalization_is_open_vocabulary():
     assert _opposite_predicate("NOT_FAVORITE_LANGUAGE") == "FAVORITE_LANGUAGE"
     assert normalize_relationship_predicate("does_not_use") == "NOT_USES"
     assert normalize_relationship_predicate("does_not_participate_in") == "NOT_PARTICIPATED_IN"
+
+
+def test_event_identity_uses_extractor_label_without_fixed_event_nouns():
+    memory = {
+        "memory_type": "episodic",
+        "content": "The user attended a cross-team architecture forum.",
+        "summary": "Cross-team architecture forum",
+        "timespan": {"start": "2026-12-16", "end": "2026-12-16"},
+        "episodic_details": {
+            "participants": ["User"],
+            "location": None,
+            "context": "Cross-team architecture forum",
+        },
+        "metadata": {"event_name": "Cross-team architecture forum"},
+    }
+
+    result = assign_typed_identity(memory, user_id="event-identity-test")
+
+    assert result["episodic_details"]["event_id"].startswith("evt_")
+    assert result["metadata"]["identity_resolution"]["status"] == "generated"
 
 
 def make_age_memory(memory_id: str, age: int) -> MemorySchema:
