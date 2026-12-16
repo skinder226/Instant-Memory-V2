@@ -3,7 +3,14 @@ from copy import deepcopy
 from instant_memory.identity_resolution import assign_typed_identity
 
 
-def _event(content, *, start="2025-03-14", location="Seattle", participants=None):
+def _event(
+    content,
+    *,
+    start="2025-03-14",
+    location="Seattle",
+    participants=None,
+    event_name="project review",
+):
     return {
         "memory_type": "episodic",
         "content": content,
@@ -20,7 +27,9 @@ def _event(content, *, start="2025-03-14", location="Seattle", participants=None
             "location": location,
             "actions": [{"order": 1, "action": "Participated"}],
         },
-        "metadata": {},
+        "metadata": (
+            {"event_name": event_name} if event_name else {}
+        ),
     }
 
 
@@ -51,7 +60,12 @@ def test_distinct_event_dates_get_distinct_ids():
 
 
 def test_event_without_strong_anchors_is_not_guessed():
-    memory = _event("The user attended an event.", start=None, location="")
+    memory = _event(
+        "The user attended an event.",
+        start=None,
+        location="",
+        event_name=None,
+    )
     memory["timespan"] = {"start": None, "end": None}
     memory["episodic_details"]["location"] = None
     memory["episodic_details"]["participants"] = []
