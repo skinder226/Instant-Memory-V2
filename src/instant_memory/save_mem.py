@@ -446,23 +446,10 @@ def _timed_input(
 
 
 def _start_background_sync() -> None:
-    """Start outbox and durable recovery workers once per process."""
+    """Start independent outbox and durable recovery workers."""
     global _background_thread, _recovery_thread
 
     with _background_lock:
-        if _background_thread is not None and _background_thread.is_alive():
-            return
-
-        from .outbox_worker import build_worker
-
-        worker = build_worker(_background_stop)
-        _background_thread = threading.Thread(
-            name="instant-memory-outbox",
-            target=worker.run_forever,
-            daemon=True,
-        )
-        _background_thread.start()
-
         if _recovery_thread is None or not _recovery_thread.is_alive():
             _recovery_thread = threading.Thread(
                 name="instant-memory-recovery",
@@ -471,6 +458,22 @@ def _start_background_sync() -> None:
                 daemon=True,
             )
             _recovery_thread.start()
+
+        if _background_thread is not None and _background_thread.is_alive():
+            return
+        try:
+            from .outbox_worker import build_worker
+            worker = build_worker(_background_stop)
+            _background_thread = threading.Thread(
+                name="instant-memory-outbox",
+                target=worker.run_forever,
+                daemon=True,
+            )
+            _background_thread.start()
+        except Exception:
+            # The independent SQLite recovery worker must still run when
+            # MongoDB or a secondary store is unavailable at startup.
+            logger.exception("Outbox worker unavailable; durable recovery remains active.")
 
 
 def _stop_background_sync() -> None:
@@ -763,6 +766,7 @@ def _save_extracted_memories(
     source_reliability: float | None = None,
     *,
     quiet: bool = False,
+    checkpoint: Any = None,
 ) -> list[dict[str, Any]]:
     if not extracted:
         return []
@@ -954,6 +958,12 @@ def _save_extracted_memories(
                     ValueError(failure_reason),
                 )
 
+    if checkpoint is not None:
+        checkpoint([
+            document for _, document, error in prepared
+            if document is not None and error is None
+        ])
+
     outcomes: list[dict[str, Any]] = []
 
     if not quiet:
@@ -1122,8 +1132,21 @@ def save_memory(
         {"raw_input": user_input, "speaker": speaker, "extracted": extracted},
         stage="dedup",
     )
+    def _checkpoint_prepared(documents: list[dict[str, Any]]) -> None:
+        recovery_queue.update_payload(
+            job_id,
+            {
+                "raw_input": user_input,
+                "speaker": speaker,
+                "extracted": extracted,
+                "prepared_documents": documents,
+            },
+            stage="dedup",
+        )
+
     outcomes = _save_extracted_memories(
-        user_id, user_input, extracted, speaker, source_reliability
+        user_id, user_input, extracted, speaker, source_reliability,
+        checkpoint=_checkpoint_prepared,
     )
     failures = [
         item for item in outcomes
