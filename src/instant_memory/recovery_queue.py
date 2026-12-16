@@ -162,7 +162,7 @@ def claim_due(limit: int = 10, *, lease_seconds: int = 120,
     with _connect(path) as db:
         rows = db.execute("""
             SELECT * FROM recovery_jobs
-            WHERE status IN ('pending','unverified')
+            WHERE status IN ('pending','unverified','processing')
               AND next_retry_at<=?
               AND (lease_until IS NULL OR lease_until<?)
             ORDER BY created_at ASC LIMIT ?
@@ -226,12 +226,18 @@ def recover_once(*, limit: int = 10, path: str | Path | None = None) -> int:
             extracted = payload.get("extracted")
             if extracted is None:
                 extracted = extract_memories(payload["raw_input"], speaker=payload["speaker"])
+                from uuid import uuid5, NAMESPACE_URL
+                for index, item in enumerate(extracted):
+                    if isinstance(item, dict):
+                        item["memory_id"] = str(uuid5(
+                            NAMESPACE_URL, f"instant-memory-recovery:{job_id}:{index}"
+                        ))
                 payload["extracted"] = extracted
                 update_payload(job_id, payload, stage="dedup", path=path)
             outcomes = _save_extracted_memories(
                 job["user_id"], payload["raw_input"], extracted, payload["speaker"], quiet=True
             )
-            if outcomes and all(item.get("status") not in {"failed", "unverified"} for item in outcomes):
+            if not outcomes or all(item.get("status") not in {"failed", "unverified"} for item in outcomes):
                 complete(job_id, path=path)
             else:
                 raise RuntimeError("One or more extracted memories are still pending persistence.")
