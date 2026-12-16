@@ -241,6 +241,7 @@ uv sync --group dev
 Start the simulator in **Terminal 1** (bind it to localhost only):
 
 ```powershell
+$env:FAULT_SIMULATOR_TOKEN = "local-test-token"
 uv run uvicorn instant_memory.fault_simulator:app --host 127.0.0.1 --port 8765
 ```
 
