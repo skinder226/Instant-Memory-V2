@@ -2180,7 +2180,7 @@ class DeduplicationEngine:
                 and (
                     content_extension
                     or (
-                        same_category
+                        shared_endpoint_pair
                         and not incoming_objects & existing_objects
                     )
                 )
