@@ -45,3 +45,32 @@ def test_failed_job_records_stage_service_and_retry_metadata(tmp_path):
     assert item["error_type"] == "TimeoutError"
     assert item["retry_count"] == 1
     assert item["last_attempt_at"] is not None
+
+
+def test_judge_rejection_is_terminal_and_not_unverified(tmp_path):
+    path = tmp_path / "recovery.sqlite3"
+    job_id = recovery_queue.enqueue_input("user-1", "Unsupported fact.", path=path)
+    recovery_queue.mark_rejected(job_id, "Judge rejected unsupported relationship.", path=path)
+    with recovery_queue._connect(path) as db:
+        row = db.execute(
+            "SELECT status,failed_stage,failed_service,rejection_reason FROM recovery_jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+    assert row["status"] == "rejected"
+    assert row["failed_stage"] == "verification"
+    assert row["failed_service"] == "judge_model"
+    assert "unsupported relationship" in row["rejection_reason"]
+
+
+def test_database_timeout_is_not_misclassified_as_judge_failure():
+    stage, service = recovery_queue.classify_failure(
+        RuntimeError("ServerSelectionTimeoutError: MongoDB unavailable")
+    )
+    assert (stage, service) == ("storage", "storage")
+
+
+def test_jev_outage_is_classified_as_verification_infrastructure_failure():
+    stage, service = recovery_queue.classify_failure(
+        RuntimeError("RelationshipVerificationUnavailable: OpenRouter timeout")
+    )
+    assert (stage, service) == ("verification", "judge_model")
