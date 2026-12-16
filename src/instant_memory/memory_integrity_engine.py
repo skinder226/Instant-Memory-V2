@@ -691,7 +691,7 @@ class MemoryIntegrityEngine:
                 # Preserve the boundary whitespace between negator and cue:
                 # in "do not use", the matched cue starts after "do not ".
                 negated = bool(re.search(
-                    r"\\b(?:do not|don't|does not|doesn't|did not|didn't|never|not|isn't|wasn't|won't|can't)(?:\\s+(?:[a-z][a-z'-]*)){0,2}\\s*$",
+                    r"\b(?:do not|don't|does not|doesn't|did not|didn't|never|not|isn't|wasn't|won't|can't)(?:\s+(?:[a-z][a-z'-]*)){0,2}\s*$",
                     left_tail,
                     re.IGNORECASE,
                 )) or cls._contains_negation(match.group(0))
