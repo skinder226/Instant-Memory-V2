@@ -92,13 +92,23 @@ def test_mock_judge_builds_typed_answers_for_every_question():
     questions = {
         "relationship_0": {},
         "relationship_1": {},
+        "action": {},
+        "target_memory_id": {},
     }
-    answers = {
-        key: {"choice": "supported", "confidence": 0.99}
-        for key in questions
-    }
+    answers = fault_simulator._mock_judge_answers(questions)
+
     assert set(answers) == set(questions)
+    assert answers["relationship_0"]["choice"] == "supported"
+    assert answers["action"]["choice"] == "coexist"
+    assert answers["target_memory_id"]["choice"] == "none"
     assert all(value["confidence"] == 0.99 for value in answers.values())
+
+
+def test_deduplication_timeout_is_not_misclassified_as_judge_failure():
+    stage, service = recovery_queue.classify_failure(
+        TimeoutError("Simulated dedup_engine timeout")
+    )
+    assert (stage, service) == ("dedup", "dedup_engine")
 
 
 def test_retry_pending_now_clears_crashed_worker_lease(tmp_path):
