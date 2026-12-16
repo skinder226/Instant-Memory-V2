@@ -2123,6 +2123,14 @@ class DeduplicationEngine:
             shared_endpoint_pair = bool(
                 incoming_endpoint_pairs & existing_endpoint_pairs
             )
+            reversed_endpoint_pair = any(
+                (incoming_subject, incoming_object)
+                == (existing_object, existing_subject)
+                for incoming_subject, _predicate, incoming_object
+                in incoming_relationships
+                for existing_subject, _predicate, existing_object
+                in existing_relationships
+            )
             incoming_subjects = {value[0] for value in incoming_relationships}
             existing_subjects = {value[0] for value in existing_relationships}
             incoming_predicates = {value[1] for value in incoming_relationships}
@@ -2173,6 +2181,11 @@ class DeduplicationEngine:
                     shared_endpoint_pair
                     and bool(incoming_predicates & existing_predicates)
                     and semantic >= 0.35
+                )
+                or (
+                    reversed_endpoint_pair
+                    and incoming.memory_type == "semantic"
+                    and semantic >= 0.65
                 )
                 or content_extension
                 or complementary_relationships
