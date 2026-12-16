@@ -2169,7 +2169,11 @@ class DeduplicationEngine:
                 same_fact_key
                 or bool(incoming_metadata_terms & other_metadata_terms)
                 or relationship_score >= 0.80
-                or (shared_endpoint_pair and semantic >= 0.35)
+                or (
+                    shared_endpoint_pair
+                    and bool(incoming_predicates & existing_predicates)
+                    and semantic >= 0.35
+                )
                 or content_extension
                 or complementary_relationships
                 or (
