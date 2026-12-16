@@ -201,16 +201,13 @@ NAMING AND PREDICATES:
   mentioned the entities. Non-user entities can relate directly to each other.
 - Keep metadata.depends_on separate from relationships: it records explicit
   dependent -> dependency pairs and must not be rewritten as User-centric edges.
-- When a contextual reference such as "there", "then", "that project",
-  or "that meeting" has exactly one explicit antecedent in the same input,
-  resolve it to that antecedent and preserve the relationship in the
-  relevant memory. Do not invent a relation to the speaker when the
-  antecedent is another entity; do not resolve an ambiguous reference.
 - Resolve contextual references and omitted arguments using the full
   discourse context. Resolve a pronoun or adverbial reference only when its
   antecedent is unambiguous; preserve the resolved entity in the content and
-  graph. If several antecedents are plausible, keep the reference unresolved
-  or omit the inferred edge rather than guessing.
+  graph. For references such as "there", "then", "that project", or "that
+  meeting", connect the relevant fact to the explicit antecedent, not
+  automatically to the speaker. If several antecedents are plausible, keep
+  the reference unresolved or omit the inferred edge rather than guessing.
 - Use concise, canonical predicates in UPPER_SNAKE_CASE. Choose each
   predicate from the meaning of the source, not from a closed vocabulary.
   Reuse a predicate consistently for the same meaning, but do not force
