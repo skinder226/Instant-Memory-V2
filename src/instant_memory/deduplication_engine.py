@@ -704,20 +704,16 @@ _SINGLE_VALUE_PREDICATES = {
 # predicates are escalated to JEV before a conflict is resolved.
 
 
-_INVERSE_PREDICATES = {
-    "USES": "DOES_NOT_USE",
-    "DOES_NOT_USE": "USES",
-    "LIKES": "DOES_NOT_LIKE",
-    "DOES_NOT_LIKE": "LIKES",
-    "WORKS_AT": "DOES_NOT_WORK_AT",
-    "DOES_NOT_WORK_AT": "WORKS_AT",
-    "LIVES_IN": "DOES_NOT_LIVE_IN",
-    "DOES_NOT_LIVE_IN": "LIVES_IN",
-    "ATTENDED": "DID_NOT_ATTEND",
-    "DID_NOT_ATTEND": "ATTENDED",
-    "PARTICIPATED_IN": "DID_NOT_PARTICIPATE_IN",
-    "DID_NOT_PARTICIPATE_IN": "PARTICIPATED_IN",
-}
+def _opposite_predicate(predicate: str) -> str:
+    """Return the opposite-polarity form without a closed predicate catalogue.
+
+    NOT_ is the canonical negation marker. Legacy extractor spellings are
+    normalized separately so existing records remain comparable.
+    """
+    value = normalize_relationship_predicate(predicate)
+    if value.startswith("NOT_"):
+        return value[4:]
+    return f"NOT_{value}"
 
 
 def normalize_relationship_predicate(predicate: str) -> str:
@@ -756,6 +752,13 @@ def normalize_relationship_predicate(predicate: str) -> str:
         "lives_in": "LIVES_IN",
         "has_age": "HAS_AGE",
         "located_at": "LOCATED_IN",
+        # Legacy negation spellings are normalized to the open NOT_ form.
+        "does_not_use": "NOT_USES",
+        "does_not_like": "NOT_LIKES",
+        "does_not_work_at": "NOT_WORKS_AT",
+        "does_not_live_in": "NOT_LIVES_IN",
+        "did_not_attend": "NOT_ATTENDED",
+        "did_not_participate_in": "NOT_PARTICIPATED_IN",
     }
     return aliases.get(value, value.upper())
 
@@ -2698,7 +2701,7 @@ class DeduplicationEngine:
             ]
             incoming_object = _normalise_entity(relation.object)
 
-            inverse_predicate = _INVERSE_PREDICATES.get(key[1])
+            inverse_predicate = _opposite_predicate(key[1])
             if inverse_predicate:
                 inverse_match = any(
                     value[0] == key[0]
