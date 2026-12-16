@@ -73,6 +73,9 @@ def _connect(path: str | Path | None = None) -> sqlite3.Connection:
             created_at TEXT NOT NULL
         );
     """)
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(recovery_jobs)")}
+    if "rejection_reason" not in columns:
+        connection.execute("ALTER TABLE recovery_jobs ADD COLUMN rejection_reason TEXT")
     return connection
 
 
@@ -119,18 +122,20 @@ def classify_failure(error: Exception | str, *, default_stage: str = "dedup") ->
     error_name = type(error).__name__.casefold() if isinstance(error, Exception) else ""
     combined = f"{error_name} {message}"
     if any(token in combined for token in (
+        "pymongo", "mongodb", "mongo", "serverselection", "autoreconnect",
+        "networktimeout", "connectionfailure", "writeerror", "pinecone", "neo4j",
+    )):
+        return "storage", "storage"
+    if any(token in combined for token in (
         "jev", "relationshipverificationunavailable", "openrouter",
-        "requests.timeout", "connecttimeout", "readtimeout", "http 5",
-        "status_code=5", "service unavailable", "timed out", "timeout",
-        "connectionerror", "apiconnectionerror", "ratelimiterror",
-        "internalservererror", "bad gateway", "gateway timeout",
     )):
         return "verification", "judge_model"
     if any(token in combined for token in (
-        "pymongo", "mongodb", "mongo", "serverselection", "autoreconnect",
-        "networktimeout", "connectionfailure", "writeerror",
+        "nvidia", "groq", "extractor", "apiconnectionerror", "ratelimiterror",
+        "internalservererror", "timed out", "timeout", "connectionerror",
+        "bad gateway", "gateway timeout",
     )):
-        return "storage", "storage"
+        return ("extraction", "extractor") if default_stage == "extraction" else ("verification", "judge_model")
     if default_stage == "extraction":
         return "extraction", "extractor"
     return "dedup", "dedup_engine"
@@ -173,8 +178,9 @@ def mark_rejected(job_id: str, reason: str, *, path: str | Path | None = None) -
         if not row:
             return
         db.execute("""
-            UPDATE recovery_jobs SET status='rejected',rejection_reason=?,
-              error_message=?,updated_at=?,lease_until=NULL,lease_token=NULL
+            UPDATE recovery_jobs SET status='rejected',failed_stage='verification',
+              failed_service='judge_model',rejection_reason=?,error_message=?,
+              updated_at=?,lease_until=NULL,lease_token=NULL
             WHERE job_id=?
         """, (reason[:4000], reason[:4000], now, job_id))
         db.execute("""
