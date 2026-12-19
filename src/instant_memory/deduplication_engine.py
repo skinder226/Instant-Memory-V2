@@ -2621,6 +2621,12 @@ class DeduplicationEngine:
                 typed_relation = "distinct"
 
             type_match = typed_relation not in {"type_mismatch", "distinct"}
+            # A lifecycle transition is defined by the same source-grounded
+            # actor/object pair, so it remains comparable even if extraction
+            # assigned different memory types to the in-progress and completed
+            # representations.
+            if contradiction.conflict_type == "state_transition":
+                type_match = True
             if not type_match:
                 identity = 0.0
                 structural = 0.0
