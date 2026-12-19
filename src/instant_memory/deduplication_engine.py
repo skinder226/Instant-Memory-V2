@@ -2861,9 +2861,9 @@ class DeduplicationEngine:
         # Lifecycle transitions compare the same actor and object across
         # different state predicates. They are supersessions, not unrelated
         # propositions and not in-place edits.
-        lifecycle_pairs = {
-            frozenset({"LEARNING", "LEARNING_COMPLETED"}),
-            frozenset({"employment", "employment_ended"}),
+        lifecycle_transitions = {
+            ("LEARNING", "LEARNING_COMPLETED"),
+            ("employment", "employment_ended"),
         }
         for relation in incoming.relationships:
             incoming_subject = _normalise_entity(relation.subject)
@@ -2875,8 +2875,7 @@ class DeduplicationEngine:
                 if (
                     incoming_subject == old_subject
                     and incoming_object == old_object
-                    and frozenset({incoming_predicate, old_predicate}) in lifecycle_pairs
-                    and incoming_predicate != old_predicate
+                    and (old_predicate, incoming_predicate) in lifecycle_transitions
                 ):
                     return ContradictionResult(
                         True,
@@ -2977,7 +2976,11 @@ class DeduplicationEngine:
             None,
         )
         state_transition = next(
-            (r for r in records if r.conflict_type == "state_transition"),
+            (
+                r for r in records
+                if r.conflict_type == "state_transition"
+                and r.temporal_relation not in {"later", "historical"}
+            ),
             None,
         )
         typed_conflict = next(
@@ -4061,7 +4064,10 @@ class DeduplicationEngine:
             for record in decision.evidence:
                 if not (
                     record.correction_scope_matches
-                    or record.conflict_type == "state_transition"
+                    or (
+                        record.conflict_type == "state_transition"
+                        and record.temporal_relation not in {"later", "historical"}
+                    )
                 ):
                     continue
                 if any(
