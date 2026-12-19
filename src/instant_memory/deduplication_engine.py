@@ -1802,6 +1802,8 @@ class DeduplicationEngine:
             ]
             predicate_aliases = {
                 "employment": employment_aliases,
+                "employment_current": employment_aliases,
+                "employment_ended": employment_aliases,
                 "HAS_NAME": ["HAS_NAME", "IS_NAMED", "NAME_IS", "NAMED"],
             }
             try:
@@ -2325,7 +2327,19 @@ class DeduplicationEngine:
             # A strict relationship superset contains an additional assertion,
             # not merely a richer version of the existing fact. Keep it as a
             # separate memory rather than updating or suppressing the old one.
-            if relationship_superset:
+            shared_relationships_for_extension = (
+                incoming_relationships & existing_relationships
+            )
+            same_claim_with_supported_qualifier = bool(
+                shared_relationships_for_extension
+                and SequenceMatcher(
+                    None,
+                    _normalise(incoming.content),
+                    _normalise(other.content),
+                ).ratio() >= 0.78
+                and semantic >= 0.80
+            )
+            if relationship_superset and not same_claim_with_supported_qualifier:
                 structural = 0.0
             temporal_evaluation = self._temporal(incoming, other.raw)
             same_normalized_content = _normalise(incoming.content) == _normalise(other.content)
@@ -2462,6 +2476,10 @@ class DeduplicationEngine:
                 )
                 or same_relationship_fact
                 or relationship_identity_match
+                or (
+                    same_claim_with_supported_qualifier
+                    and not periods_differ
+                )
                 or incoming_period_is_contained
                 or (
                     employment_identity_match
@@ -3993,6 +4011,30 @@ class DeduplicationEngine:
             )
             if target:
                 originals.append(dict(target))
+        if decision.operation == Operation.SUPERSEDE.value:
+            # A correction may replace several active values for the same
+            # slot, and a lifecycle transition may close several synonymous
+            # representations of the same in-progress state.
+            for record in decision.evidence:
+                if not (
+                    record.correction_scope_matches
+                    or record.conflict_type == "state_transition"
+                ):
+                    continue
+                if any(
+                    row.get("memory_id") == record.candidate_id
+                    for row in originals
+                ):
+                    continue
+                predecessor = self.memories.find_one(
+                    {
+                        "user_id": incoming.user_id,
+                        "memory_id": record.candidate_id,
+                    },
+                    **session_options,
+                )
+                if predecessor:
+                    originals.append(dict(predecessor))
         existing_incoming = self.memories.find_one({
             "user_id": incoming.user_id,
             "memory_id": incoming.memory_id,
@@ -4019,8 +4061,11 @@ class DeduplicationEngine:
         journal_document = asdict(journal)
         if decision.operation == Operation.SUPERSEDE.value:
             changed_memory_ids = list(dict.fromkeys(
-                value for value in (decision.target_memory_id, incoming.memory_id)
-                if value
+                [
+                    str(row["memory_id"])
+                    for row in originals
+                    if row.get("memory_id") != incoming.memory_id
+                ] + [incoming.memory_id]
             ))
         elif decision.operation == Operation.REJECT_CANDIDATE.value:
             changed_memory_ids = [
@@ -4106,67 +4151,81 @@ class DeduplicationEngine:
             session=session,
         )
         if decision.operation == Operation.SUPERSEDE.value and originals:
-            previous = originals[0]
-            old_id = str(previous["memory_id"])
-            old_revision = int(previous.get("revision", 1))
             effective_at = (
                 document.get("validity", {}).get("valid_from")
                 or document.get("source", {}).get("timestamp")
                 or utc_now()
             )
-            previous_metadata = dict(previous.get("metadata") or {})
-            previous_metadata["superseded"] = {
-                "by_memory_id": incoming.memory_id,
-                "operation_id": operation_id,
-                "at": effective_at,
-                "reason": decision.explanation,
-            }
             incoming_validity = dict(document.get("validity") or {})
             incoming_validity["valid_from"] = effective_at
             incoming_validity["valid_until"] = None
             incoming_validity["is_current"] = True
             document["validity"] = incoming_validity
-            previous_after = dict(previous)
-            previous_validity = dict(previous.get("validity") or {})
-            previous_validity.update({
-                "valid_until": effective_at,
-                "is_current": False,
-            })
-            previous_after.update({
-                "validity": previous_validity,
-                "revision": old_revision + 1,
-                "superseded_by": incoming.memory_id,
-                "metadata": previous_metadata,
-                "sync_status": {
-                    "mongodb": {"status": "completed", "error": None},
-                    "pinecone": {"status": "pending", "error": None},
-                    "neo4j": {"status": "pending", "error": None},
-                },
-            })
+
+            previous_after_documents: list[dict[str, Any]] = []
+            superseded_ids: list[str] = []
+            for previous in originals:
+                old_id = str(previous["memory_id"])
+                if old_id == incoming.memory_id:
+                    continue
+                old_revision = int(previous.get("revision", 1))
+                previous_metadata = dict(previous.get("metadata") or {})
+                previous_metadata["superseded"] = {
+                    "by_memory_id": incoming.memory_id,
+                    "operation_id": operation_id,
+                    "at": effective_at,
+                    "reason": decision.explanation,
+                }
+                previous_validity = dict(previous.get("validity") or {})
+                previous_validity.update({
+                    "valid_until": effective_at,
+                    "is_current": False,
+                })
+                previous_after = dict(previous)
+                previous_after.update({
+                    "validity": previous_validity,
+                    "revision": old_revision + 1,
+                    "superseded_by": incoming.memory_id,
+                    "metadata": previous_metadata,
+                    "sync_status": {
+                        "mongodb": {"status": "completed", "error": None},
+                        "pinecone": {"status": "pending", "error": None},
+                        "neo4j": {"status": "pending", "error": None},
+                    },
+                })
+                previous_after_documents.append(previous_after)
+                superseded_ids.append(old_id)
+
             self._set_journal_desired_state(
                 operation_id,
-                (previous_after, document),
+                (*previous_after_documents, document),
                 session=session,
             )
-            self.memories.update_one(
-                {"user_id": incoming.user_id, "memory_id": old_id},
-                {
-                    "$set": {
-                        "validity.valid_until": effective_at,
-                        "validity.is_current": False,
-                        "revision": old_revision + 1,
+            for previous_after in previous_after_documents:
+                old_id = str(previous_after["memory_id"])
+                self.memories.update_one(
+                    {"user_id": incoming.user_id, "memory_id": old_id},
+                    {"$set": {
+                        "validity": previous_after["validity"],
+                        "revision": previous_after["revision"],
                         "superseded_by": incoming.memory_id,
-                        "metadata": previous_metadata,
+                        "metadata": previous_after["metadata"],
                         "sync_status.mongodb.status": "completed",
                         "sync_status.mongodb.error": None,
                         "sync_status.pinecone.status": "pending",
                         "sync_status.pinecone.error": None,
                         "sync_status.neo4j.status": "pending",
                         "sync_status.neo4j.error": None,
-                    }
-                },
-                **session_options,
-            )
+                    }},
+                    **session_options,
+                )
+                self._queue_sync(
+                    incoming.user_id,
+                    old_id,
+                    operation_id,
+                    session=session,
+                )
+
             if existing_incoming:
                 self.memories.replace_one(
                     {
@@ -4180,12 +4239,6 @@ class DeduplicationEngine:
                 self.memories.insert_one(document, **session_options)
             self._queue_sync(
                 incoming.user_id,
-                old_id,
-                operation_id,
-                session=session,
-            )
-            self._queue_sync(
-                incoming.user_id,
                 incoming.memory_id,
                 operation_id,
                 session=session,
@@ -4193,7 +4246,7 @@ class DeduplicationEngine:
             return {
                 "action": decision.operation,
                 "memory_id": incoming.memory_id,
-                "superseded_memory_id": old_id,
+                "superseded_memory_ids": superseded_ids,
                 "decision_id": decision.decision_id,
             }
         if decision.operation == Operation.REJECT_CANDIDATE.value and originals:
