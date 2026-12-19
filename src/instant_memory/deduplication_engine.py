@@ -6573,7 +6573,7 @@ class DeduplicationEngine:
             now = utc_now()
             operation = (
                 "upsert"
-                if memory.get("status", "active") == "active"
+                if memory.get("status", "active") in {"active", "superseded"}
                 else "delete"
             )
             self.outbox.update_one(
