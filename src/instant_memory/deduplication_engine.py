@@ -3752,6 +3752,12 @@ class DeduplicationEngine:
             return False, "JEv selected a target outside the candidate set"
 
         conflict_record = next(
+            (
+                record for record in decision.evidence
+                if record.candidate_id == target and record.contradiction
+            ),
+            None,
+        ) if action == Operation.SUPERSEDE.value else next(
             (record for record in decision.evidence if record.contradiction),
             None,
         )
