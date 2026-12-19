@@ -541,4 +541,4 @@ def test_generic_states_edges_do_not_create_false_conflicts():
             ),
         )
         assert decision.operation == "new", repr(decision)
-\n
+
