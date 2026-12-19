@@ -2336,8 +2336,8 @@ class DeduplicationEngine:
                     None,
                     _normalise(incoming.content),
                     _normalise(other.content),
-                ).ratio() >= 0.78
-                and semantic >= 0.80
+                ).ratio() >= 0.70
+                and semantic >= 0.70
             )
             if relationship_superset and not same_claim_with_supported_qualifier:
                 structural = 0.0
