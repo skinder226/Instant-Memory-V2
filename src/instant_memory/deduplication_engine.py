@@ -1271,9 +1271,24 @@ def _metadata_normalise(value: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", value)).strip()
 
 
+_ASSERTION_WRAPPER_PREDICATES = {
+    "STATE", "STATES", "SAY", "SAYS", "MENTION", "MENTIONS",
+    "REPORT", "REPORTS", "CLAIM", "CLAIMS", "ASSERT", "ASSERTS",
+    "TELL", "TELLS", "EXPRESS", "EXPRESSES",
+}
+
+
 def _metadata_fact_key(metadata: Mapping[str, Any]) -> str:
     value = metadata.get("fact_key")
-    return _metadata_normalise(value) if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    normalized = _metadata_normalise(value)
+    # Speech-act labels describe that a sentence was uttered, not the fact
+    # expressed by that sentence. They must never be candidate identity keys.
+    predicate = normalized.split()[-1].upper() if normalized else ""
+    if predicate in _ASSERTION_WRAPPER_PREDICATES:
+        return ""
+    return normalized
 
 
 def _canonicalize_dedup_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
@@ -2790,6 +2805,10 @@ class DeduplicationEngine:
         }
         for relation in incoming.relationships:
             key = (_normalise_entity(relation.subject), self._canonical_predicate(relation.predicate))
+            # Generic speech-act edges (e.g. User --STATES--> whole sentence)
+            # are extraction wrappers, not propositions with fact cardinality.
+            if key[1] in _ASSERTION_WRAPPER_PREDICATES:
+                continue
             temporal = self._temporal(incoming, existing)
             if temporal.relation in {"later", "historical"}:
                 continue
