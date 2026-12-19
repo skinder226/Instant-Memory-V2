@@ -1776,6 +1776,8 @@ class DeduplicationEngine:
             predicate_names = {
                 _dedup_predicate(relation.predicate)
                 for relation in memory.relationships
+                if _dedup_predicate(relation.predicate)
+                not in _ASSERTION_WRAPPER_PREDICATES
             }
             subject_names.update({"user", "the user"})
             employment_aliases = [
@@ -2667,7 +2669,7 @@ class DeduplicationEngine:
             r.memory_type_match
             and (
                 r.contradiction
-                or 0.35 <= r.semantic < 0.80
+                or (r.structural and 0.35 <= r.semantic < 0.80)
             )
             for r in records
         )
