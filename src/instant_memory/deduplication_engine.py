@@ -2196,6 +2196,7 @@ class DeduplicationEngine:
         incoming_metadata_terms = _metadata_terms(incoming_metadata)
         incoming_fact_key = _metadata_fact_key(incoming_metadata)
         records: list[EvidenceRecord] = []
+        qualifier_superset_requires_jev = False
         for candidate in candidates:
             other = candidate.memory
             other_metadata = other.raw.get("metadata") or {}
@@ -2375,6 +2376,7 @@ class DeduplicationEngine:
                 and semantic >= 0.70
             )
             if same_claim_with_supported_qualifier:
+                qualifier_superset_requires_jev = True
                 # One exact edge must not inflate similarity for a larger
                 # multi-claim extraction. Compare the whole proposition text
                 # and send borderline supersets to JEV.
@@ -2746,9 +2748,17 @@ class DeduplicationEngine:
                     "typed_structure",
                 )
                 mergeable_periods = False
-            if predicate_synonym_equivalence and not contradiction.detected:
-                # The graph edges are identical after open-vocabulary predicate
-                # canonicalization; a lexical synonym is not a new memory.
+            if (
+                type_match
+                and (
+                    same_relationship_fact
+                    or relationship_identity_match
+                )
+                and not contradiction.detected
+            ):
+                # Canonically identical propositions, including a redundant
+                # alternate edge over the same single-valued endpoints, remain
+                # duplicates even when type-detail comparison sees extra edges.
                 identity = 1.0
             if typed_relation != "generic":
                 reasons.append(f"type-specific comparison: {typed_relation}")
@@ -2781,7 +2791,11 @@ class DeduplicationEngine:
             )
             for r in records
         )
-        return EvidenceEvaluation(incoming.memory_id, tuple(records), ambiguous)
+        return EvidenceEvaluation(
+            incoming.memory_id,
+            tuple(records),
+            ambiguous or qualifier_superset_requires_jev,
+        )
 
     @staticmethod
     def _canonical_predicate(predicate: str) -> str:
