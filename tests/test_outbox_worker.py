@@ -372,6 +372,48 @@ def test_stale_delete_event_uses_current_active_mongodb_memory():
     assert pinecone.deletes == []
 
 
+def test_superseded_memory_remains_indexed_as_history():
+    class _Pinecone(_MemoryStore):
+        def __init__(self):
+            super().__init__()
+            self.upserts = []
+            self.deletes = []
+
+        def upsert(self, *, vectors, namespace):
+            self.upserts.append((vectors, namespace))
+
+        def delete(self, *, ids, namespace):
+            self.deletes.append((ids, namespace))
+
+        def fetch(self, *, ids, namespace):
+            return {"vectors": {ids[0]: {}}}
+
+    pinecone = _Pinecone()
+    worker = OutboxWorker(
+        SimpleNamespace(memories=None, outbox=None),
+        pinecone_index=pinecone,
+        embed=lambda _text: [0.1],
+    )
+    worker._sync_pinecone(
+        {
+            "memory_id": "memory-old",
+            "user_id": "user-1",
+            "operation": "upsert",
+        },
+        {
+            "memory_id": "memory-old",
+            "user_id": "user-1",
+            "status": "superseded",
+            "content": "The user previously worked at Google.",
+            "summary": "Former employment at Google.",
+        },
+    )
+
+    assert len(pinecone.upserts) == 1
+    assert pinecone.upserts[0][0][0]["metadata"]["status"] == "superseded"
+    assert pinecone.deletes == []
+
+
 def test_reindex_all_reconciles_active_and_archived_memories_by_user():
     class _MemoryInventory:
         def find(self, query):
