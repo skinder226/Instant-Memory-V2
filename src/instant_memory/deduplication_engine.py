@@ -3185,12 +3185,25 @@ class DeduplicationEngine:
                 action, confidence, explanation, target = Operation.CREATE, 0.75, "no equivalent fact found", None
         else:
             action, confidence, explanation, target = Operation.CREATE, 1.0, "no candidate memories found", None
+        automatic_supersession = bool(
+            action == Operation.SUPERSEDE
+            and (
+                state_transition is not None
+                or any(
+                    record.explicit_correction
+                    and record.correction_scope_matches
+                    for record in records
+                )
+            )
+        )
         plan = MutationPlan(action.value, tuple(r.candidate_id for r in records), target)
         return DeduplicationDecision(
             str(uuid.uuid4()), incoming.user_id, action.value,
             tuple(r.candidate_id for r in records), target, explanation, records,
             confidence,
-            evaluation.requires_escalation
+            (
+                evaluation.requires_escalation and not automatic_supersession
+            )
             or action in {Operation.NEEDS_REVIEW, Operation.REVIEW},
             True,
             plan,
@@ -3791,6 +3804,14 @@ class DeduplicationEngine:
                 return False, "JEv cannot merge facts from distinct time periods"
         if conflict_record is None:
             return True, ""
+        if (
+            conflict_record.explicit_correction
+            and action == Operation.CREATE.value
+        ):
+            return False, (
+                "JEv cannot classify a source-explicit correction as a new "
+                "independent fact"
+            )
         if action in {
             Operation.UPDATE.value,
             Operation.MERGE.value,
