@@ -819,12 +819,10 @@ def _normalise_entity(value: str) -> str:
 
 def _dedup_predicate(predicate: str) -> str:
     value = normalize_relationship_predicate(predicate)
-    if value == "WORKS_AT":
-        return "employment_current"
+    if value in {"WORKS_AT", "MEMBER_OF"}:
+        return "employment"
     if value == "ENDED_WORKING_AT":
         return "employment_ended"
-    if value == "MEMBER_OF":
-        return "employment"
     return value
 
 
@@ -2865,7 +2863,7 @@ class DeduplicationEngine:
         # propositions and not in-place edits.
         lifecycle_pairs = {
             frozenset({"LEARNING", "LEARNING_COMPLETED"}),
-            frozenset({"employment_current", "employment_ended"}),
+            frozenset({"employment", "employment_ended"}),
         }
         for relation in incoming.relationships:
             incoming_subject = _normalise_entity(relation.subject)
