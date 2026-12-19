@@ -590,7 +590,9 @@ def test_sorry_phrase_is_an_explicit_correction_for_a_matching_value_slot():
     assert _is_explicit_correction(incoming.content)
     assert evaluation.records[0].correction_scope_matches
     assert evaluation.records[0].explicit_correction
-    assert engine._decide(incoming, evaluation).operation == "supersede"
+    decision = engine._decide(incoming, evaluation)
+    assert decision.operation == "supersede"
+    assert not decision.jev_escalated
 
 
 def test_learning_completion_supersedes_in_progress_learning_memory():
@@ -615,7 +617,9 @@ def test_learning_completion_supersedes_in_progress_learning_memory():
     )
     assert evaluation.records[0].conflict_type == "state_transition"
     assert evaluation.records[0].explicit_correction
-    assert engine._decide(incoming, evaluation).operation == "supersede"
+    decision = engine._decide(incoming, evaluation)
+    assert decision.operation == "supersede"
+    assert not decision.jev_escalated
 
 
 def test_no_longer_employment_is_a_lifecycle_supersession_not_a_denial():
@@ -643,7 +647,9 @@ def test_no_longer_employment_is_a_lifecycle_supersession_not_a_denial():
     ) == "employment_ended"
     assert evaluation.records[0].conflict_type == "state_transition"
     assert evaluation.records[0].explicit_correction
-    assert engine._decide(incoming, evaluation).operation == "supersede"
+    decision = engine._decide(incoming, evaluation)
+    assert decision.operation == "supersede"
+    assert not decision.jev_escalated
 
 
 def test_relationship_superset_with_strong_paraphrase_is_escalated_not_new():
