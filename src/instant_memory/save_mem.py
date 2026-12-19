@@ -65,9 +65,15 @@ load_dotenv()
 
 # Make retry warnings and stage timings visible when running the terminal
 # entry point. Existing application logging configuration is not overridden.
+# Keep asynchronous outbox/embedding logs from writing over timed input
+# prompts and Rich output. Full logs remain available in this file.
+_LOG_FILE = os.getenv("INSTANT_MEMORY_LOG_FILE", ".instant-memory.log")
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    filename=_LOG_FILE,
+    filemode="a",
+    encoding="utf-8",
 )
 
 _background_stop = threading.Event()
