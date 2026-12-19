@@ -2657,6 +2657,14 @@ class DeduplicationEngine:
                     "generic" if same_claim_with_supported_qualifier else "distinct"
                 )
 
+            # A redundant alternate edge over the exact same endpoints does
+            # not add a second proposition when those endpoints already share
+            # a validated single-valued fact (for example HAS_NAME Alex plus
+            # IDENTICAL_TO Alex). Preserve duplicate identity before generic
+            # type-detail comparison can classify the extra edge as distinct.
+            if relationship_identity_match and not contradiction.detected:
+                typed_relation = "duplicate"
+
             # Semantic similarity is candidate-generation evidence, not proof
             # that two claims are the same proposition. When both memories
             # have explicit relationships but share no subject/predicate slot,
