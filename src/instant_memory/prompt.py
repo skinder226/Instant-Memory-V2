@@ -217,6 +217,17 @@ NAMING AND PREDICATES:
   participation, and other explicitly stated links between the entities
   involved. The relation must connect the actual semantic participants;
   do not automatically attach every edge to the speaker.
+- NEVER use speech-act or reporting predicates such as STATES, SAYS,
+  MENTIONS, REPORTS, CLAIMS, or ASSERTS to connect User/Assistant to an
+  entire sentence. These describe the act of saying something, not the
+  proposition being remembered. Extract the proposition's actual semantic
+  relation instead: "I am 24 years old" -> User HAS_AGE 24;
+  "I work at Google" -> User WORKS_AT Google;
+  "I use Python for backend development" -> User USES Python and
+  Python USED_FOR Backend Development; "I am learning FastAPI" ->
+  User LEARNING FastAPI. Preserve qualifiers and only create edges
+  supported by the source. If the proposition's relation cannot be
+  determined, do not replace it with a generic STATES edge.
 - A condition or context is not automatically a dependency. Populate
   metadata.depends_on only when the source explicitly states that one entity
   requires, relies on, or depends on another entity. Store other contextual
