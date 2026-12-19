@@ -2517,17 +2517,19 @@ class DeduplicationEngine:
                 for relation in incoming.relationships
             )
             explicit_correction = bool(
-                correction_scope_matches
-                and (
-                    _is_explicit_correction(incoming.content)
-                    or incoming.metadata.get("explicit_correction") is True
-                    or contradiction.conflict_type == "state_transition"
-                    or re.search(
-                        r"\b(?:my|the user's|user's)?\s*"
-                        r"(?:name|birthday|birth date|pronouns|title|role|"
-                        r"home|address)\s+(?:is|are)\b",
-                        incoming.content,
-                        flags=re.IGNORECASE,
+                contradiction.conflict_type == "state_transition"
+                or (
+                    correction_scope_matches
+                    and (
+                        _is_explicit_correction(incoming.content)
+                        or incoming.metadata.get("explicit_correction") is True
+                        or re.search(
+                            r"\b(?:my|the user's|user's)?\s*"
+                            r"(?:name|birthday|birth date|pronouns|title|role|"
+                            r"home|address)\s+(?:is|are)\b",
+                            incoming.content,
+                            flags=re.IGNORECASE,
+                        )
                     )
                 )
             )
