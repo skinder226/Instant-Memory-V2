@@ -2734,7 +2734,7 @@ class DeduplicationEngine:
         # source text explicitly contains a cessation cue; timeless denials
         # retain their negative polarity.
         normalized = normalize_relationship_predicate(predicate)
-        if normalized == "NOT_WORKS_AT" and re.search(
+        if normalized in {"WORKS_AT", "NOT_WORKS_AT"} and re.search(
             r"\b(?:no longer|no more|stopped working|left)\b",
             content or "",
             flags=re.IGNORECASE,
@@ -4072,7 +4072,7 @@ class DeduplicationEngine:
                 predicate = normalize_relationship_predicate(
                     relationship.get("predicate", "")
                 )
-                if predicate == "NOT_WORKS_AT" and ended_employment:
+                if predicate in {"WORKS_AT", "NOT_WORKS_AT"} and ended_employment:
                     predicate = "ENDED_WORKING_AT"
                 relationship["predicate"] = predicate
         if ended_employment:
