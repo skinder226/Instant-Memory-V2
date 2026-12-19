@@ -377,6 +377,7 @@ def test_reindex_all_reconciles_active_and_archived_memories_by_user():
         def find(self, query):
             rows = [
                 {"user_id": "user-1", "memory_id": "active-1", "status": "active"},
+                {"user_id": "user-1", "memory_id": "superseded-1", "status": "superseded"},
                 {"user_id": "user-1", "memory_id": "archived-1", "status": "archived"},
                 {"user_id": "user-2", "memory_id": "other-user", "status": "active"},
             ]
@@ -397,12 +398,13 @@ def test_reindex_all_reconciles_active_and_archived_memories_by_user():
 
     queued = DeduplicationEngine.reindex_all(engine, user_id="user-1")
 
-    assert queued == 2
+    assert queued == 3
     assert [
         update[1]["$set"]["operation"]
         for update in outbox.updates
-    ] == ["upsert", "delete"]
+    ] == ["upsert", "upsert", "delete"]
     assert [update[0]["user_id"] for update in outbox.updates] == [
+        "user-1",
         "user-1",
         "user-1",
     ]
