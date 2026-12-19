@@ -476,7 +476,7 @@ class OutboxWorker:
         memory_id = row["memory_id"]
         namespace = row["user_id"]  # the engine queries this namespace
 
-        if memory is None or memory.get("status") != "active":
+        if memory is None or memory.get("status") not in {"active", "superseded"}:
             self._pinecone_delete(memory_id, namespace)
             return
 
@@ -497,7 +497,7 @@ class OutboxWorker:
         metadata = {
             "memory_id": memory_id,
             "user_id": memory["user_id"],
-            "status": "active",
+            "status": memory.get("status", "active"),
             "memory_type": memory.get("memory_type", ""),
             "category": memory.get("category", ""),
             "confidence": float(memory.get("confidence", 0.0)),
@@ -913,7 +913,7 @@ class OutboxWorker:
         user_id = row["user_id"]
         memory_id = row["memory_id"]
 
-        deleting = memory is None or memory.get("status") != "active"
+        deleting = memory is None or memory.get("status") not in {"active", "superseded"}
 
         if deleting:
             def work(tx):
