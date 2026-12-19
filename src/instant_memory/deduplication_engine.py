@@ -2346,10 +2346,10 @@ class DeduplicationEngine:
             shared_relationships_for_extension = (
                 incoming_relationships & existing_relationships
             )
+            # Only the shared proposition's object anchors an elaborating
+            # edge. Sharing the generic actor ("User") is not enough: User
+            # WORKS_AT Google plus User USES C++ is two independent claims.
             shared_claim_objects = {
-                subject for subject, _predicate, obj
-                in shared_relationships_for_extension
-            } | {
                 obj for _subject, _predicate, obj
                 in shared_relationships_for_extension
             }
