@@ -2393,6 +2393,19 @@ class DeduplicationEngine:
                 incoming_relationships
                 and incoming_relationships == existing_relationships
             )
+            incoming_raw_predicates = {
+                normalize_relationship_predicate(relation.predicate)
+                for relation in incoming.relationships
+            }
+            existing_raw_predicates = {
+                normalize_relationship_predicate(str(relation.get("predicate", "")))
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            }
+            predicate_synonym_equivalence = bool(
+                same_relationship_fact
+                and incoming_raw_predicates != existing_raw_predicates
+            )
             periods_differ = (
                 temporal_evaluation.incoming_period_known
                 and temporal_evaluation.existing_period_known
@@ -2733,6 +2746,10 @@ class DeduplicationEngine:
                     "typed_structure",
                 )
                 mergeable_periods = False
+            if predicate_synonym_equivalence and not contradiction.detected:
+                # The graph edges are identical after open-vocabulary predicate
+                # canonicalization; a lexical synonym is not a new memory.
+                identity = 1.0
             if typed_relation != "generic":
                 reasons.append(f"type-specific comparison: {typed_relation}")
             records.append(EvidenceRecord(
