@@ -4039,11 +4039,33 @@ class DeduplicationEngine:
     ) -> dict[str, Any]:
         session_options = _session_kwargs(session)
         document = incoming.model_dump(mode="python")
+        source_evidence = str(
+            (document.get("source") or {}).get("evidence") or ""
+        )
+        lifecycle_evidence = " ".join((
+            source_evidence,
+            str(document.get("content") or ""),
+            str(document.get("summary") or ""),
+        ))
+        ended_employment = bool(re.search(
+            r"\b(?:no longer|no more|stopped working|left)\b",
+            lifecycle_evidence,
+            flags=re.IGNORECASE,
+        ))
         for relationship in document.get("relationships", []):
             if isinstance(relationship, dict):
-                relationship["predicate"] = normalize_relationship_predicate(
+                predicate = normalize_relationship_predicate(
                     relationship.get("predicate", "")
                 )
+                if predicate == "NOT_WORKS_AT" and ended_employment:
+                    predicate = "ENDED_WORKING_AT"
+                relationship["predicate"] = predicate
+        if ended_employment:
+            metadata = document.setdefault("metadata", {})
+            if isinstance(metadata, dict) and metadata.get("polarity") == "negative":
+                # The source affirms that employment ended; this is a
+                # temporal transition, not a timeless negative assertion.
+                metadata["polarity"] = "positive"
         document["fingerprint"] = _fingerprint(incoming).value
         document["revision"] = 1
         document["status"] = "active"
