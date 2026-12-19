@@ -630,23 +630,23 @@ def test_relationship_superset_with_strong_paraphrase_is_escalated_not_new():
         "USES",
         "Python",
     )
-    incoming = make_semantic_memory(
+    incoming_payload = make_semantic_memory(
         "python-backend-use-reworded",
         "Python is the language the user uses for backend development.",
         "User",
         "USES",
         "Python",
-    ).model_copy(update={
-        "relationships": [
-            {"subject": "User", "predicate": "USES", "object": "Python"},
-            {"subject": "Python", "predicate": "USED_FOR", "object": "Backend Development"},
-        ],
-        "entities": [
-            {"name": "User", "type": "Person"},
-            {"name": "Python", "type": "ProgrammingLanguage"},
-            {"name": "Backend Development", "type": "Concept"},
-        ],
-    })
+    ).model_dump(mode="python")
+    incoming_payload["relationships"] = [
+        {"subject": "User", "predicate": "USES", "object": "Python"},
+        {"subject": "Python", "predicate": "USED_FOR", "object": "Backend Development"},
+    ]
+    incoming_payload["entities"] = [
+        {"name": "User", "type": "Person"},
+        {"name": "Python", "type": "ProgrammingLanguage"},
+        {"name": "Backend Development", "type": "Concept"},
+    ]
+    incoming = MemorySchema.model_validate(incoming_payload)
     engine = object.__new__(DeduplicationEngine)
     evaluation = engine._evaluate(
         incoming,
