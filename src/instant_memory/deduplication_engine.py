@@ -823,12 +823,23 @@ def _normalise_entity(value: str) -> str:
 
 
 def _dedup_predicate(predicate: str) -> str:
+    """Return a stable semantic predicate for identity and conflict checks."""
     value = normalize_relationship_predicate(predicate)
-    if value in {"WORKS_AT", "MEMBER_OF"}:
-        return "employment"
-    if value == "ENDED_WORKING_AT":
-        return "employment_ended"
-    return value
+    aliases = {
+        # Equivalent descriptions of the same learning activity.
+        "IS_STUDYING": "LEARNING",
+        "STUDYING": "LEARNING",
+        "CURRENTLY_LEARNING": "LEARNING",
+        # Completion is a lifecycle state, not a different subject fact.
+        "FINISHED_LEARNING": "LEARNING_COMPLETED",
+        "COMPLETED_LEARNING": "LEARNING_COMPLETED",
+        "HAS_FINISHED_LEARNING": "LEARNING_COMPLETED",
+        # Employment articulations share one semantic identity.
+        "WORKS_AT": "employment",
+        "MEMBER_OF": "employment",
+        "ENDED_WORKING_AT": "employment_ended",
+    }
+    return aliases.get(value, value)
 
 
 def _relationship_objects_equivalent(
@@ -2335,13 +2346,32 @@ class DeduplicationEngine:
             shared_relationships_for_extension = (
                 incoming_relationships & existing_relationships
             )
+            shared_claim_objects = {
+                subject for subject, _predicate, obj
+                in shared_relationships_for_extension
+            } | {
+                obj for _subject, _predicate, obj
+                in shared_relationships_for_extension
+            }
+            additional_edges = incoming_relationships - existing_relationships
+            additional_edges_extend_shared_object = bool(
+                additional_edges
+                and shared_claim_objects
+                and all(
+                    subject in shared_claim_objects or obj in shared_claim_objects
+                    for subject, _predicate, obj in additional_edges
+                )
+            )
+            existing_claim_terms = _meaningful_content_tokens(other.content)
+            incoming_claim_terms = _meaningful_content_tokens(incoming.content)
+            existing_claim_coverage = (
+                len(existing_claim_terms & incoming_claim_terms)
+                / max(1, len(existing_claim_terms))
+            )
             same_claim_with_supported_qualifier = bool(
                 shared_relationships_for_extension
-                and SequenceMatcher(
-                    None,
-                    _normalise(incoming.content),
-                    _normalise(other.content),
-                ).ratio() >= 0.70
+                and additional_edges_extend_shared_object
+                and existing_claim_coverage >= 0.65
                 and semantic >= 0.70
             )
             if same_claim_with_supported_qualifier:
@@ -2604,6 +2634,14 @@ class DeduplicationEngine:
                 incoming.model_dump(mode="python"),
                 other.raw,
             )
+            # Relationship-set structure takes precedence over broad typed
+            # content similarity. A strict superset with an unrelated extra
+            # edge is a distinct proposition; a connected, source-supported
+            # elaboration is a JEV case rather than an automatic typed update.
+            if relationship_superset:
+                typed_relation = (
+                    "generic" if same_claim_with_supported_qualifier else "distinct"
+                )
 
             # Semantic similarity is candidate-generation evidence, not proof
             # that two claims are the same proposition. When both memories
