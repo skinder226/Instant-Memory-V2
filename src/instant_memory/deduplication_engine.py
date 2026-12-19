@@ -2216,7 +2216,9 @@ class DeduplicationEngine:
             incoming_relationships = {
                 (
                     _normalise_entity(relation.subject),
-                    self._canonical_predicate_for_memory(relation.predicate, incoming.content),
+                    self._canonical_predicate_for_memory(
+                        relation.predicate, f"{incoming.content} {incoming.summary}"
+                    ),
                     _normalise_entity(relation.object),
                 )
                 for relation in incoming.relationships
@@ -2874,7 +2876,7 @@ class DeduplicationEngine:
             incoming_subject = _normalise_entity(relation.subject)
             incoming_object = _normalise_entity(relation.object)
             incoming_predicate = self._canonical_predicate_for_memory(
-                relation.predicate, incoming.content
+                relation.predicate, f"{incoming.content} {incoming.summary}"
             )
             for old_subject, old_predicate, old_object in old_values:
                 if (
@@ -2892,7 +2894,9 @@ class DeduplicationEngine:
         for relation in incoming.relationships:
             key = (
                 _normalise_entity(relation.subject),
-                self._canonical_predicate_for_memory(relation.predicate, incoming.content),
+                self._canonical_predicate_for_memory(
+                        relation.predicate, f"{incoming.content} {incoming.summary}"
+                    ),
             )
             # Generic speech-act edges (e.g. User --STATES--> whole sentence)
             # are extraction wrappers, not propositions with fact cardinality.
