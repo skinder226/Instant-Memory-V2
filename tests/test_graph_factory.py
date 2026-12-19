@@ -105,3 +105,70 @@ def test_graph_factory_converts_many_memories_in_order():
         "memory-1",
         "memory-2",
     ]
+
+
+def test_graph_factory_uses_shared_typed_identity_and_memory_scoped_steps():
+    event = {
+        "memory_id": "event-memory-a",
+        "user_id": "graph-user",
+        "memory_type": "episodic",
+        "category": "Event",
+        "confidence": 0.9,
+        "importance": 0.7,
+        "timespan": {"start": "2025-03-14", "end": "2025-03-14"},
+        "validity": {"valid_from": None, "valid_until": None, "is_current": True},
+        "entities": [{"name": "User", "type": "Person"}],
+        "relationships": [],
+        "episodic_details": {
+            "event_id": "event-stable-id",
+            "participants": ["User"],
+            "actions": [{"order": 1, "action": "Attended"}],
+        },
+    }
+    first_event = GraphFactory.create(event)
+    second_event = GraphFactory.create({**event, "memory_id": "event-memory-b"})
+    first_key = next(
+        node["event_key"] for node in first_event["typed_nodes"]
+        if node["label"] == "Event"
+    )
+    second_key = next(
+        node["event_key"] for node in second_event["typed_nodes"]
+        if node["label"] == "Event"
+    )
+    assert first_key == second_key == "event-stable-id"
+
+    procedure = {
+        **event,
+        "memory_id": "procedure-memory-a",
+        "memory_type": "procedural",
+        "episodic_details": None,
+        "procedural_details": {
+            "procedure_id": "procedure-stable-id",
+            "name": "Release",
+            "purpose": "Deploy a release",
+            "steps": [
+                {"order": 1, "action": "Build"},
+                {"order": 2, "action": "Deploy"},
+            ],
+        },
+    }
+    first_procedure = GraphFactory.create(procedure)
+    second_procedure = GraphFactory.create({
+        **procedure,
+        "memory_id": "procedure-memory-b",
+    })
+    first_procedure_node = next(
+        node for node in first_procedure["typed_nodes"]
+        if node["label"] == "Procedure"
+    )
+    second_procedure_node = next(
+        node for node in second_procedure["typed_nodes"]
+        if node["label"] == "Procedure"
+    )
+    assert first_procedure_node["procedure_key"] == second_procedure_node["procedure_key"] == "procedure-stable-id"
+    first_step = next(
+        node for node in first_procedure["typed_nodes"]
+        if node["label"] == "ProcedureStep"
+    )
+    assert first_step["memory_id"] == "procedure-memory-a"
+    assert first_step["step_key"] == "procedure-stable-id:procedure-memory-a:1"

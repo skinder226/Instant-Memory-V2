@@ -12,6 +12,8 @@ import hashlib
 import json
 import logging
 import math
+import os
+import time
 import re
 import uuid
 import unicodedata
@@ -274,8 +276,17 @@ class JevClient:
         url: str = DEFAULT_URL,
         model: str = DEFAULT_MODEL,
         timeout: float = 60.0,
+        connect_timeout: float = 10.0,
+        max_transport_retries: int = 1,
     ) -> None:
-        self.api_key, self.url, self.model, self.timeout = api_key, url, model, timeout
+        if timeout <= 0 or connect_timeout <= 0:
+            raise ValueError("JEv timeouts must be positive.")
+        if max_transport_retries < 0:
+            raise ValueError("JEv transport retries cannot be negative.")
+        self.api_key, self.url, self.model = api_key, url, model
+        self.timeout = timeout
+        self.connect_timeout = connect_timeout
+        self.max_transport_retries = max_transport_retries
 
     def build_request(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         incoming = payload.get("incoming")
@@ -329,13 +340,28 @@ class JevClient:
             "model": self.model,
             "state": {
                 "task": (
-                    "Compare the incoming memory with the candidate memories. "
-                    "Respect explicit time periods: non-overlapping periods are "
-                        "separate facts that may coexist. Compare conflict type, "
-                        "explicit corrections, source reliability, timestamps, "
-                        "validity and confidence. Never overwrite on uncertain "
-                        "evidence; keep both for automatic conservative "
-                        "resolution. Never invent ids."
+                    "Compare the incoming memory with the candidate memories as "
+                    "propositions, not as exact graph-edge strings. The same "
+                    "proposition may be expressed with reversed subject/object "
+                    "orientation or a different but semantically equivalent "
+                    "predicate. Compare the meaning of the complete claims, "
+                    "including entities, roles, polarity, attribution, modality "
+                    "and time scope; do not require identical predicate labels "
+                    "or edge direction. Shared entities alone are not proof of "
+                    "identity: distinct claims about the same entity must "
+                    "coexist. Treat genuinely equivalent paraphrases as already "
+                    "represented, while preserving additional claims and "
+                    "contradictions. When an incoming memory retains a candidate's "
+                    "core proposition but adds a source-supported qualifier or "
+                    "equivalent predicate articulation, prefer update/merge of "
+                    "that candidate over creating another copy; create only when "
+                    "no candidate represents the same complete claim. "
+                    "Respect explicit time periods: non-overlapping "
+                    "periods are separate facts that may coexist. Compare conflict "
+                    "type, explicit corrections, source reliability, timestamps, "
+                    "validity and confidence. Never overwrite on uncertain "
+                    "evidence; keep both for automatic conservative resolution. "
+                    "Never invent ids."
                 ),
                 "incoming_memory": dict(incoming),
                 "candidate_memories": candidate_memories,
@@ -433,6 +459,196 @@ class JevClient:
         }
 
 
+
+    def verify_relationships(
+        self,
+        *,
+        evidence: str,
+        speaker: str,
+        memory_type: str,
+        relationships: list[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Ask JEV to verify each extracted relationship against source evidence.
+
+        The original evidence is returned as a bound evidence payload. JEV's
+        choice is the semantic verdict; no model-generated quotation is trusted.
+        """
+        if not isinstance(self.api_key, str) or not self.api_key.strip():
+            raise JevError("OPENROUTER_API_KEY is required for JEV verification")
+        if not isinstance(evidence, str) or not evidence.strip():
+            raise JevError("JEV verification requires non-empty source evidence")
+        if speaker not in {"user", "assistant", "system"}:
+            raise JevError("JEV verification received an invalid speaker")
+        if not isinstance(relationships, list):
+            raise JevError("JEV relationships must be a list")
+        if not relationships:
+            return []
+
+        choices = {
+            "supported": "The source evidence entails this exact relationship.",
+            "contradicted": "The source evidence contradicts this relationship.",
+            "insufficient": "The source evidence does not establish this relationship.",
+        }
+        questions: dict[str, Any] = {}
+        claims: list[dict[str, Any]] = []
+        for index, relationship in enumerate(relationships):
+            if not isinstance(relationship, Mapping):
+                raise JevError(f"JEV relationship {index} is not an object")
+            subject = relationship.get("subject")
+            predicate = relationship.get("predicate")
+            obj = relationship.get("object")
+            if not all(isinstance(value, str) and value.strip()
+                       for value in (subject, predicate, obj)):
+                raise JevError(f"JEV relationship {index} has invalid endpoints")
+            claims.append({
+                "index": index,
+                "subject": subject,
+                "predicate": normalize_relationship_predicate(predicate),
+                "object": obj,
+            })
+            questions[f"relationship_{index}"] = {
+                "type": "choice",
+                "instructions": (
+                    "Judge whether this complete subject-predicate-object claim, "
+                    "including polarity, attribution, tense, modality and time "
+                    "scope, is entailed by source_evidence. Do not use world "
+                    "knowledge or infer a relation from entity co-occurrence."
+                ),
+                "criteria": choices,
+            }
+
+        request_payload = {
+            "model": self.model,
+            "state": {
+                "task": (
+                    "Evaluate the complete relationship set in the context of "
+                    "the original source evidence before assigning individual "
+                    "verdicts. Claims must preserve the source's polarity, "
+                    "attribution, modality, tense and time scope. Check contrast, "
+                    "negation, replacement and explicit correction across the "
+                    "whole set: two individually plausible claims must not both "
+                    "be marked supported when the source says one replaces or "
+                    "excludes the other. Do not treat entity co-occurrence as a "
+                    "relationship. Understand paraphrases and spelling errors, "
+                    "but do not invent facts. Choose 'supported' only when the "
+                    "complete subject-predicate-object claim is entailed by the "
+                    "source in the context of all other claims; choose "
+                    "'contradicted' only when the source conflicts with it; "
+                    "otherwise choose 'insufficient'. Confidence is a separate "
+                    "uncertainty score and must not change the selected "
+                    "categorical verdict."
+                ),
+                "speaker": speaker,
+                "memory_type": memory_type,
+                "source_evidence": evidence,
+                "claims": claims,
+            },
+            "questions": questions,
+        }
+        try:
+            response = None
+            for attempt in range(self.max_transport_retries + 1):
+                try:
+                    response = requests.post(
+                        self.url,
+                        headers={
+                            "Authorization": f"Bearer {self.api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json=request_payload,
+                        # Separate connection establishment from response
+                        # reading. A stalled TLS handshake must not consume the
+                        # full model-response timeout.
+                        timeout=(self.connect_timeout, self.timeout),
+                    )
+                    break
+                except (requests.Timeout, requests.ConnectionError):
+                    if attempt >= self.max_transport_retries:
+                        raise
+                    logger.warning(
+                        "JEv transport attempt %d/%d failed; retrying once "
+                        "(connect_timeout=%.1fs read_timeout=%.1fs).",
+                        attempt + 1,
+                        self.max_transport_retries + 1,
+                        self.connect_timeout,
+                        self.timeout,
+                    )
+                    time.sleep(min(0.5 * (attempt + 1), 1.0))
+            if response is None:
+                raise JevError("JEv request did not produce an HTTP response.")
+            if response.status_code == 401:
+                raise JevError(
+                    "JEv rejected OPENROUTER_API_KEY (HTTP 401 Unauthorized)"
+                )
+            try:
+                response.raise_for_status()
+            except requests.HTTPError as exc:
+                raise JevError(
+                    f"OpenRouter Decisions API returned HTTP {response.status_code}"
+                ) from exc
+            body = response.json()
+            answers = body.get("answers") if isinstance(body, Mapping) else None
+            if not isinstance(answers, Mapping):
+                raise JevError("JEv response did not contain typed answers")
+            expected_keys = set(questions)
+            if set(answers) != expected_keys:
+                raise JevError(
+                    "JEv response did not contain exactly one answer per relationship"
+                )
+
+            results: list[dict[str, Any]] = []
+            for index in range(len(relationships)):
+                answer = answers.get(f"relationship_{index}")
+                if not isinstance(answer, Mapping):
+                    raise JevError(f"JEv answer for relationship {index} is malformed")
+                choice = answer.get("choice")
+                confidence_value = answer.get("confidence")
+                if choice not in choices:
+                    raise JevError(
+                        f"JEv returned an unsupported verdict for relationship {index}"
+                    )
+                if isinstance(confidence_value, bool):
+                    raise JevError("JEv returned a non-numeric confidence")
+                try:
+                    confidence = float(confidence_value)
+                except (TypeError, ValueError) as exc:
+                    raise JevError("JEv returned a missing or invalid confidence") from exc
+                if not math.isfinite(confidence) or not 0.0 <= confidence <= 1.0:
+                    raise JevError("JEv confidence is outside [0, 1]")
+                # Relationship verification uses JEV's categorical
+                # entailment verdict. JEV_MIN_CONFIDENCE is a deduplication
+                # decision threshold, not a relationship-verdict threshold.
+                # Keep confidence as separate metadata so a low score does not
+                # rewrite "supported" or "contradicted" into "insufficient".
+                verdict = choice
+                results.append({
+                    "index": index,
+                    "verdict": verdict,
+                    "confidence": confidence,
+                    "reason": (
+                        f"JEv classified the relationship as {choice} "
+                        f"with confidence {confidence:.3f}."
+                    ),
+                    # This is the exact source payload supplied to JEV, not a
+                    # model-generated quotation. The integrity engine checks
+                    # that this value is unchanged before accepting the verdict.
+                    "evidence": evidence,
+                })
+            return results
+        except JevError:
+            raise
+        except (
+            requests.RequestException,
+            KeyError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ) as exc:
+            raise JevError(
+                f"JEV relationship verification failed: {type(exc).__name__}: {exc}"
+            ) from exc
+
+
 def _fingerprint(memory: MemorySchema, revision: int = 1) -> MemoryFingerprint:
     canonical = {
         "memory_type_identity": canonical_type_identity(
@@ -496,7 +712,7 @@ def _meaningful_content_tokens(text: str) -> set[str]:
 
 def _is_explicit_correction(text: str) -> bool:
     return bool(re.search(
-        r"\b(?:actually|correction|i meant|i was wrong|that was wrong|"
+        r"\b(?:sorry|actually|correction|i meant|i was wrong|i was mistaken|that was wrong|"
         r"to correct that|instead|not .{1,80} but)\b",
         text,
         flags=re.IGNORECASE,
@@ -521,14 +737,20 @@ _SINGLE_VALUE_PREDICATES = {
     "HAS_ADDRESS",
     "HAS_AGE"
 }
-_MULTI_VALUE_PREDICATES = {
-    "LIKES",
-    "KNOWS",
-    "USES",
-    "SPEAKS",
-    "INTERESTED_IN",
-    "MEMBER_OF",
-}
+# Cardinality is not inferred from a closed predicate vocabulary. Unknown
+# predicates are escalated to JEV before a conflict is resolved.
+
+
+def _opposite_predicate(predicate: str) -> str:
+    """Return the opposite-polarity form without a closed predicate catalogue.
+
+    NOT_ is the canonical negation marker. Legacy extractor spellings are
+    normalized separately so existing records remain comparable.
+    """
+    value = normalize_relationship_predicate(predicate)
+    if value.startswith("NOT_"):
+        return value[4:]
+    return f"NOT_{value}"
 
 
 def normalize_relationship_predicate(predicate: str) -> str:
@@ -567,21 +789,57 @@ def normalize_relationship_predicate(predicate: str) -> str:
         "lives_in": "LIVES_IN",
         "has_age": "HAS_AGE",
         "located_at": "LOCATED_IN",
+        "is_studying": "LEARNING",
+        "studying": "LEARNING",
+        "currently_studying": "LEARNING",
+        "currently_learning": "LEARNING",
+        "finished_learning": "LEARNING_COMPLETED",
+        "completed_learning": "LEARNING_COMPLETED",
+        "finished_studying": "LEARNING_COMPLETED",
+        "completed_studying": "LEARNING_COMPLETED",
+        "no_longer_works_at": "ENDED_WORKING_AT",
+        "ended_working_at": "ENDED_WORKING_AT",
+        # Legacy negation spellings are normalized to the open NOT_ form.
+        "does_not_use": "NOT_USES",
+        "does_not_like": "NOT_LIKES",
+        "does_not_work_at": "NOT_WORKS_AT",
+        "does_not_live_in": "NOT_LIVES_IN",
+        "did_not_attend": "NOT_ATTENDED",
+        "does_not_participate_in": "NOT_PARTICIPATED_IN",
+        "did_not_participate_in": "NOT_PARTICIPATED_IN",
     }
     return aliases.get(value, value.upper())
 
 
 def _normalise_entity(value: str) -> str:
+    normalized = _normalise(value)
     tokens = _tokens(value)
+    # Numeric values are meaningful relationship objects (e.g. ages, counts,
+    # versions). The general text tokenizer intentionally drops short tokens,
+    # so preserve numeric tokens explicitly for entity/relationship matching.
+    tokens.update(re.findall(r"\b\d+(?:\.\d+)?\b", normalized))
     generic = {"the", "team", "of", "company", "organization", "organisation"}
     return " ".join(token for token in sorted(tokens) if token not in generic)
 
 
 def _dedup_predicate(predicate: str) -> str:
+    """Return a stable semantic predicate for identity and conflict checks."""
     value = normalize_relationship_predicate(predicate)
-    if value in {"WORKS_AT", "MEMBER_OF"}:
-        return "employment"
-    return value
+    aliases = {
+        # Equivalent descriptions of the same learning activity.
+        "IS_STUDYING": "LEARNING",
+        "STUDYING": "LEARNING",
+        "CURRENTLY_LEARNING": "LEARNING",
+        # Completion is a lifecycle state, not a different subject fact.
+        "FINISHED_LEARNING": "LEARNING_COMPLETED",
+        "COMPLETED_LEARNING": "LEARNING_COMPLETED",
+        "HAS_FINISHED_LEARNING": "LEARNING_COMPLETED",
+        # Employment articulations share one semantic identity.
+        "WORKS_AT": "employment",
+        "MEMBER_OF": "employment",
+        "ENDED_WORKING_AT": "employment_ended",
+    }
+    return aliases.get(value, value)
 
 
 def _relationship_objects_equivalent(
@@ -1041,9 +1299,24 @@ def _metadata_normalise(value: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", value)).strip()
 
 
+_ASSERTION_WRAPPER_PREDICATES = {
+    "STATE", "STATES", "SAY", "SAYS", "MENTION", "MENTIONS",
+    "REPORT", "REPORTS", "CLAIM", "CLAIMS", "ASSERT", "ASSERTS",
+    "TELL", "TELLS", "EXPRESS", "EXPRESSES",
+}
+
+
 def _metadata_fact_key(metadata: Mapping[str, Any]) -> str:
     value = metadata.get("fact_key")
-    return _metadata_normalise(value) if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    normalized = _metadata_normalise(value)
+    # Speech-act labels describe that a sentence was uttered, not the fact
+    # expressed by that sentence. They must never be candidate identity keys.
+    predicate = normalized.split()[-1].upper() if normalized else ""
+    if predicate in _ASSERTION_WRAPPER_PREDICATES:
+        return ""
+    return normalized
 
 
 def _canonicalize_dedup_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
@@ -1120,7 +1393,13 @@ class DeduplicationEngine:
         min_confidence: float = JEV_MIN_CONFIDENCE,
         strict_confidence: float = JEV_STRICT_CONFIDENCE,
         vector_min_score: float = 0.0,
+        pinecone_query_timeout_seconds: float = 15.0,
+        neo4j_query_timeout_seconds: float = 15.0,
     ) -> None:
+        if pinecone_query_timeout_seconds <= 0 or neo4j_query_timeout_seconds <= 0:
+            raise ValueError("Candidate-search timeouts must be positive.")
+        self.pinecone_query_timeout_seconds = pinecone_query_timeout_seconds
+        self.neo4j_query_timeout_seconds = neo4j_query_timeout_seconds
         self.database = mongo
         self.memories = mongo["memories"]
         self.journals = mongo["mutation_journals"]
@@ -1459,6 +1738,60 @@ class DeduplicationEngine:
             except Exception as exc:
                 errors.append(f"metadata:{exc!r}")
 
+        # Entity-endpoint retrieval is deliberately independent of predicate
+        # direction. Paraphrases often encode the same proposition with inverse
+        # edges (for example User -> FAVORITE_LANGUAGE -> Python versus
+        # Python -> LIKED_BY -> User), so subject/predicate-only lookup misses
+        # candidates before semantic comparison can even run.
+        entity_names = {
+            entity.name.strip()
+            for entity in memory.entities
+            if isinstance(entity.name, str)
+            and entity.name.strip()
+            and _normalise_entity(entity.name) not in {
+                "user", "the user", "assistant", "the assistant"
+            }
+        }
+        for relation in memory.relationships:
+            for endpoint in (relation.subject, relation.object):
+                if (
+                    isinstance(endpoint, str)
+                    and endpoint.strip()
+                    and _normalise_entity(endpoint) not in {
+                        "user", "the user", "assistant", "the assistant"
+                    }
+                ):
+                    entity_names.add(endpoint.strip())
+        if entity_names:
+            try:
+                entity_patterns = [
+                    re.compile("^" + re.escape(name) + "$", re.IGNORECASE)
+                    for name in sorted(entity_names)
+                ]
+                for document in self.memories.find({
+                    "user_id": memory.user_id,
+                    "status": {"$ne": "archived"},
+                    "entities.name": {"$in": entity_patterns},
+                }).limit(self.candidate_limit):
+                    candidate = _record(document)
+                    existing_names = {
+                        _normalise_entity(str(entity.get("name", "")))
+                        for entity in candidate.raw.get("entities", [])
+                        if isinstance(entity, Mapping)
+                    }
+                    incoming_names = {
+                        _normalise_entity(name) for name in entity_names
+                    }
+                    overlap = len(existing_names & incoming_names) / max(
+                        1, len(existing_names | incoming_names)
+                    )
+                    add_candidate(
+                        "entity",
+                        MemoryCandidate(candidate, "entity", overlap),
+                    )
+            except Exception as exc:
+                errors.append(f"entity:{exc!r}")
+
         if memory.relationships:
             subject_names = {
                 _normalise(relation.subject)
@@ -1471,6 +1804,8 @@ class DeduplicationEngine:
             predicate_names = {
                 _dedup_predicate(relation.predicate)
                 for relation in memory.relationships
+                if _dedup_predicate(relation.predicate)
+                not in _ASSERTION_WRAPPER_PREDICATES
             }
             subject_names.update({"user", "the user"})
             employment_aliases = [
@@ -1481,6 +1816,8 @@ class DeduplicationEngine:
             ]
             predicate_aliases = {
                 "employment": employment_aliases,
+                "employment_current": employment_aliases,
+                "employment_ended": employment_aliases,
                 "HAS_NAME": ["HAS_NAME", "IS_NAMED", "NAME_IS", "NAMED"],
             }
             try:
@@ -1525,9 +1862,21 @@ class DeduplicationEngine:
 
         try:
             incoming_terms = _tokens(memory.content + " " + memory.summary)
-            cursor = self.memories.find(query).sort("updated_at", -1).limit(
-                self.candidate_limit * 3
-            )
+            cursor = self.memories.find(query)
+            # PyMongo cursors accept sort(key, direction), while lightweight
+            # in-memory adapters and test doubles may return ordinary lists,
+            # whose sort() has a different signature. Keep both adapters valid.
+            if isinstance(cursor, list):
+                cursor = sorted(
+                    cursor,
+                    key=lambda document: str(document.get("updated_at") or ""),
+                    reverse=True,
+                )
+                cursor = cursor[: self.candidate_limit * 3]
+            else:
+                cursor = cursor.sort("updated_at", -1).limit(
+                    self.candidate_limit * 3
+                )
             for document in cursor:
                 candidate = _record(document)
                 candidate_terms = _tokens(candidate.content + " " + candidate.summary)
@@ -1544,11 +1893,37 @@ class DeduplicationEngine:
 
         if self.pinecone is not None and self.embedding_function is not None:
             try:
+                vector_started = time.monotonic()
+                logger.info(
+                    "Candidate search started: backend=pinecone memory_id=%s",
+                    memory.memory_id,
+                )
+                embedding_started = time.monotonic()
+                vector = self.embedding_function(embedding_text(memory.model_dump()))
+                logger.info(
+                    "Candidate embedding completed: memory_id=%s ms=%d dimensions=%d",
+                    memory.memory_id,
+                    int((time.monotonic() - embedding_started) * 1000),
+                    len(vector),
+                )
+                query_started = time.monotonic()
+                logger.info(
+                    "Pinecone vector query started: memory_id=%s timeout=%.1fs",
+                    memory.memory_id,
+                    getattr(self, "pinecone_query_timeout_seconds", 15.0),
+                )
                 result = self.pinecone.query(
-                    vector=self.embedding_function(embedding_text(memory.model_dump())),
+                    vector=vector,
                     top_k=self.candidate_limit,
                     namespace=memory.user_id,
                     include_metadata=True,
+                    timeout=getattr(self, "pinecone_query_timeout_seconds", 15.0),
+                )
+                logger.info(
+                    "Pinecone vector query completed: memory_id=%s ms=%d matches=%d",
+                    memory.memory_id,
+                    int((time.monotonic() - query_started) * 1000),
+                    len(result.get("matches", [])),
                 )
                 for match in result.get("matches", []):
                     score = float(match.get("score", 0))
@@ -1561,6 +1936,12 @@ class DeduplicationEngine:
                                 MemoryCandidate(candidate, "vector", score),
                             )
             except Exception as exc:
+                logger.warning(
+                    "Pinecone candidate search degraded for memory_id=%s after %.2fs: %r",
+                    memory.memory_id,
+                    time.monotonic() - vector_started if "vector_started" in locals() else 0.0,
+                    exc,
+                )
                 errors.append(f"pinecone:{exc!r}")
 
         neo4j = getattr(self, "neo4j", None)
@@ -1581,6 +1962,22 @@ class DeduplicationEngine:
                     for relation in memory.relationships
                     if relation.predicate.strip()
                 }
+                dependency_map = (
+                    memory.metadata.get("depends_on", {})
+                    if isinstance(memory.metadata, Mapping)
+                    else {}
+                )
+                if isinstance(dependency_map, Mapping):
+                    for dependent, dependency in dependency_map.items():
+                        if not isinstance(dependent, str) or not isinstance(dependency, str):
+                            continue
+                        dependent_key = _normalise_entity(dependent).casefold()
+                        dependency_key = _normalise_entity(dependency).casefold()
+                        if not dependent_key or not dependency_key:
+                            continue
+                        entity_keys.update((dependent_key, dependency_key))
+                        subject_keys.add(dependent_key)
+                        predicates.add("DEPENDS_ON")
                 entity_keys.update(subject_keys)
                 object_keys = {
                     _normalise_entity(relation.object).casefold()
@@ -1604,9 +2001,19 @@ class DeduplicationEngine:
                     ORDER BY relationship_matches DESC, m.updated_at DESC
                     LIMIT $limit
                     """
+                    graph_started = time.monotonic()
+                    logger.info(
+                        "Candidate search started: backend=neo4j memory_id=%s timeout=%.1fs",
+                        memory.memory_id,
+                        getattr(self, "neo4j_query_timeout_seconds", 15.0),
+                    )
+                    from neo4j import Query
                     with neo4j.session() as session:
                         graph_rows = session.run(
-                            graph_query,
+                            Query(
+                                graph_query,
+                                timeout=getattr(self, "neo4j_query_timeout_seconds", 15.0),
+                            ),
                             user_id=memory.user_id,
                             entity_keys=sorted(entity_keys),
                             subject_keys=sorted(subject_keys),
@@ -1634,13 +2041,24 @@ class DeduplicationEngine:
                                 "graph",
                                 MemoryCandidate(candidate, "graph", score),
                             )
+                    logger.info(
+                        "Neo4j candidate search completed: memory_id=%s ms=%d",
+                        memory.memory_id,
+                        int((time.monotonic() - graph_started) * 1000),
+                    )
             except Exception as exc:
+                logger.warning(
+                    "Neo4j candidate search degraded for memory_id=%s: %r",
+                    memory.memory_id,
+                    exc,
+                )
                 errors.append(f"neo4j:{exc!r}")
 
         source_backend = {
             "fingerprint": "mongodb",
             "metadata": "mongodb",
             "relationship": "mongodb",
+            "entity": "mongodb",
             "structural": "mongodb",
             "vector": "pinecone",
             "graph": "neo4j",
@@ -1653,6 +2071,8 @@ class DeduplicationEngine:
                 return 0.72
             if candidate.source == "relationship":
                 return 0.78
+            if candidate.source == "entity":
+                return 0.68
             if candidate.source == "structural":
                 return min(0.75, max(0.0, candidate.score))
             if candidate.source == "vector":
@@ -1776,6 +2196,7 @@ class DeduplicationEngine:
         incoming_metadata_terms = _metadata_terms(incoming_metadata)
         incoming_fact_key = _metadata_fact_key(incoming_metadata)
         records: list[EvidenceRecord] = []
+        qualifier_superset_requires_jev = False
         for candidate in candidates:
             other = candidate.memory
             other_metadata = other.raw.get("metadata") or {}
@@ -1798,21 +2219,23 @@ class DeduplicationEngine:
                 and len(shared_meaningful_terms) / len(other_meaningful_terms) >= 0.9
                 and len(incoming_meaningful_terms - other_meaningful_terms) >= 3
             )
-            semantic = len(incoming_terms & other_terms) / max(1, len(incoming_terms | other_terms))
-            semantic = max(
-                semantic,
+            content_similarity = max(
+                len(incoming_terms & other_terms) / max(1, len(incoming_terms | other_terms)),
                 SequenceMatcher(
                     None,
                     _normalise(incoming.content),
                     _normalise(other.content),
                 ).ratio(),
             )
+            semantic = content_similarity
             relationship_score = self._relationship_similarity(incoming, other.raw)
             semantic = max(semantic, relationship_score)
             incoming_relationships = {
                 (
                     _normalise_entity(relation.subject),
-                    self._canonical_predicate(relation.predicate),
+                    self._canonical_predicate_for_memory(
+                        relation.predicate, f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
+                    ),
                     _normalise_entity(relation.object),
                 )
                 for relation in incoming.relationships
@@ -1826,12 +2249,38 @@ class DeduplicationEngine:
                 for relation in other.raw.get("relationships", [])
                 if isinstance(relation, Mapping)
             }
+            incoming_endpoint_pairs = {
+                frozenset((
+                    _normalise_entity(relation.subject),
+                    _normalise_entity(relation.object),
+                ))
+                for relation in incoming.relationships
+            }
+            existing_endpoint_pairs = {
+                frozenset((subject, obj))
+                for subject, _predicate, obj in existing_relationships
+            }
+            shared_endpoint_pair = bool(
+                incoming_endpoint_pairs & existing_endpoint_pairs
+            )
+            reversed_endpoint_pair = any(
+                (incoming_subject, incoming_object)
+                == (existing_object, existing_subject)
+                for incoming_subject, _predicate, incoming_object
+                in incoming_relationships
+                for existing_subject, _predicate, existing_object
+                in existing_relationships
+            )
             incoming_subjects = {value[0] for value in incoming_relationships}
             existing_subjects = {value[0] for value in existing_relationships}
             incoming_predicates = {value[1] for value in incoming_relationships}
             existing_predicates = {value[1] for value in existing_relationships}
             incoming_objects = {value[2] for value in incoming_relationships}
             existing_objects = {value[2] for value in existing_relationships}
+            relationship_superset = (
+                bool(existing_relationships)
+                and incoming_relationships > existing_relationships
+            )
             complementary_predicates = bool(
                 incoming_subjects & existing_subjects
                 and incoming_predicates
@@ -1840,7 +2289,7 @@ class DeduplicationEngine:
                 and (
                     content_extension
                     or (
-                        same_category
+                        shared_endpoint_pair
                         and not incoming_objects & existing_objects
                     )
                 )
@@ -1868,6 +2317,16 @@ class DeduplicationEngine:
                 same_fact_key
                 or bool(incoming_metadata_terms & other_metadata_terms)
                 or relationship_score >= 0.80
+                or (
+                    shared_endpoint_pair
+                    and bool(incoming_predicates & existing_predicates)
+                    and semantic >= 0.35
+                )
+                or (
+                    reversed_endpoint_pair
+                    and incoming.memory_type == "semantic"
+                    and semantic >= 0.65
+                )
                 or content_extension
                 or complementary_relationships
                 or (
@@ -1877,12 +2336,52 @@ class DeduplicationEngine:
                     or not other.raw.get("relationships", [])
                     )
                 )
-                or (
-                    candidate.source == "vector"
-                    and vector_similarity >= 0.80
-                    and same_category
-                )
+                # Vector similarity retrieves plausible candidates; it is
+                # not proof that two propositions describe the same fact.
+                # Structural identity must come from shared fact/relationship
+                # evidence, not category plus embedding proximity.
             ) else 0.0
+            # A strict relationship superset contains an additional assertion,
+            # not merely a richer version of the existing fact. Keep it as a
+            # separate memory rather than updating or suppressing the old one.
+            shared_relationships_for_extension = (
+                incoming_relationships & existing_relationships
+            )
+            # Only the shared proposition's object anchors an elaborating
+            # edge. Sharing the generic actor ("User") is not enough: User
+            # WORKS_AT Google plus User USES C++ is two independent claims.
+            shared_claim_objects = {
+                obj for _subject, _predicate, obj
+                in shared_relationships_for_extension
+            }
+            additional_edges = incoming_relationships - existing_relationships
+            additional_edges_extend_shared_object = bool(
+                additional_edges
+                and shared_claim_objects
+                and all(
+                    subject in shared_claim_objects or obj in shared_claim_objects
+                    for subject, _predicate, obj in additional_edges
+                )
+            )
+            existing_claim_terms = _meaningful_content_tokens(other.content)
+            incoming_claim_terms = _meaningful_content_tokens(incoming.content)
+            existing_claim_coverage = (
+                len(existing_claim_terms & incoming_claim_terms)
+                / max(1, len(existing_claim_terms))
+            )
+            same_claim_with_supported_qualifier = bool(
+                shared_relationships_for_extension
+                and additional_edges_extend_shared_object
+                and existing_claim_coverage >= 0.65
+            )
+            if same_claim_with_supported_qualifier:
+                qualifier_superset_requires_jev = True
+                # One exact edge must not inflate similarity for a larger
+                # multi-claim extraction. Compare the whole proposition text
+                # and send borderline supersets to JEV.
+                semantic = min(semantic, content_similarity)
+            if relationship_superset and not same_claim_with_supported_qualifier:
+                structural = 0.0
             temporal_evaluation = self._temporal(incoming, other.raw)
             same_normalized_content = _normalise(incoming.content) == _normalise(other.content)
             periods_are_distinct = temporal_evaluation.relation in {"later", "historical"}
@@ -1894,6 +2393,19 @@ class DeduplicationEngine:
             same_relationship_fact = bool(
                 incoming_relationships
                 and incoming_relationships == existing_relationships
+            )
+            incoming_raw_predicates = {
+                normalize_relationship_predicate(relation.predicate)
+                for relation in incoming.relationships
+            }
+            existing_raw_predicates = {
+                normalize_relationship_predicate(str(relation.get("predicate", "")))
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            }
+            predicate_synonym_equivalence = bool(
+                same_relationship_fact
+                and incoming_raw_predicates != existing_raw_predicates
             )
             periods_differ = (
                 temporal_evaluation.incoming_period_known
@@ -1944,24 +2456,70 @@ class DeduplicationEngine:
             )
 
             
-            employment_identity_match = any(
-                self._canonical_predicate(incoming_relation.predicate)
-                == "employment"
-                and self._canonical_predicate(
-                    str(existing_relation.get("predicate", ""))
-                ) == "employment"
-                and _normalise_entity(incoming_relation.subject)
-                == _normalise_entity(
-                    str(existing_relation.get("subject", ""))
+            # Treat paraphrased employment predicates and minor organization
+            # spelling differences as the same fact, but require a one-to-one
+            # match for the complete relationship set. A shared employment
+            # edge must never hide an additional assertion in the incoming fact.
+            existing_relationship_rows = [
+                relation
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            ]
+            employment_identity_match = (
+                len(incoming.relationships) == len(existing_relationship_rows)
+                and bool(incoming.relationships)
+            )
+            if employment_identity_match:
+                unmatched_existing = list(existing_relationship_rows)
+                for incoming_relation in incoming.relationships:
+                    match_index = next(
+                        (
+                            index
+                            for index, existing_relation in enumerate(unmatched_existing)
+                            if self._canonical_predicate(
+                                incoming_relation.predicate
+                            ) == "employment"
+                            and self._canonical_predicate(
+                                str(existing_relation.get("predicate", ""))
+                            ) == "employment"
+                            and _normalise_entity(incoming_relation.subject)
+                            == _normalise_entity(
+                                str(existing_relation.get("subject", ""))
+                            )
+                            and _relationship_objects_equivalent(
+                                "employment",
+                                incoming_relation.object,
+                                str(existing_relation.get("object", "")),
+                            )
+                        ),
+                        None,
+                    )
+                    if match_index is None:
+                        employment_identity_match = False
+                        break
+                    unmatched_existing.pop(match_index)
+
+            # Derive identity from validated propositions, not optional
+            # extractor metadata. Additional edges over the same endpoints
+            # can be alternate articulations of a single-valued fact.
+            shared_relationships = incoming_relationships & existing_relationships
+            shared_endpoint_pairs = {
+                (subject, obj) for subject, _predicate, obj in shared_relationships
+            }
+            same_single_value_fact = any(
+                predicate in _SINGLE_VALUE_PREDICATES
+                for _subject, predicate, _obj in shared_relationships
+            )
+            extra_edges_restate_same_fact = all(
+                (subject, obj) in shared_endpoint_pairs
+                for subject, _predicate, obj in (
+                    incoming_relationships - existing_relationships
                 )
-                and _relationship_objects_equivalent(
-                    "employment",
-                    incoming_relation.object,
-                    str(existing_relation.get("object", "")),
-                )
-                for incoming_relation in incoming.relationships
-                for existing_relation in other.raw.get("relationships", [])
-                if isinstance(existing_relation, Mapping)
+            )
+            relationship_identity_match = bool(
+                same_single_value_fact
+                and extra_edges_restate_same_fact
+                and shared_relationships
             )
 
             identity_match = (
@@ -1970,6 +2528,8 @@ class DeduplicationEngine:
                     same_normalized_content
                     and not periods_differ
                 )
+                or same_relationship_fact
+                or relationship_identity_match
                 or incoming_period_is_contained
                 or (
                     employment_identity_match
@@ -1979,6 +2539,7 @@ class DeduplicationEngine:
 
             identity = 1.0 if (
                 identity_match
+                and not mergeable_periods
                 and not periods_are_distinct
                 and not temporal_information_mismatches
                 and not contradiction.detected
@@ -1986,22 +2547,48 @@ class DeduplicationEngine:
 
             
             
+            # A correction is candidate-specific: the incoming and existing
+            # memories must address the same subject/predicate slot and assert
+            # different values. Do not mark unrelated candidates as corrections.
+            existing_slots = {
+                (
+                    _normalise_entity(str(relation.get("subject", ""))),
+                    self._canonical_predicate(str(relation.get("predicate", ""))),
+                    _normalise_entity(str(relation.get("object", ""))),
+                )
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            }
             correction_scope_matches = any(
                 self._canonical_predicate(relation.predicate)
                 in _SINGLE_VALUE_PREDICATES
-                and re.search(
-                    r"\b(?:my|the user's|user's)?\s*"
-                    r"(?:name|birthday|birth date|pronouns|title|role|"
-                    r"home|address)\s+(?:is|are)\b",
-                    incoming.content,
-                    flags=re.IGNORECASE,
+                and any(
+                    subject == _normalise_entity(relation.subject)
+                    and predicate == self._canonical_predicate(relation.predicate)
+                    and obj != _normalise_entity(relation.object)
+                    for subject, predicate, obj in existing_slots
                 )
                 for relation in incoming.relationships
             )
-            explicit_correction = (
-                _is_explicit_correction(incoming.content)
-                or incoming.metadata.get("explicit_correction") is True
-                or correction_scope_matches
+            explicit_correction = bool(
+                contradiction.conflict_type == "state_transition"
+                or (
+                    correction_scope_matches
+                    and (
+                        _is_explicit_correction(
+                            f"{incoming.content} {incoming.summary} "
+                            f"{incoming.source.evidence or ''}"
+                        )
+                        or incoming.metadata.get("explicit_correction") is True
+                        or re.search(
+                            r"\b(?:my|the user's|user's)?\s*"
+                            r"(?:name|birthday|birth date|pronouns|title|role|"
+                            r"home|address)\s+(?:is|are)\b",
+                            incoming.content,
+                            flags=re.IGNORECASE,
+                        )
+                    )
+                )
             )
             incoming_reliability = incoming.source.reliability
             existing_source = other.raw.get("source") or {}
@@ -2061,7 +2648,60 @@ class DeduplicationEngine:
                 incoming.model_dump(mode="python"),
                 other.raw,
             )
+            # Relationship-set structure takes precedence over broad typed
+            # content similarity. A strict superset with an unrelated extra
+            # edge is a distinct proposition; a connected, source-supported
+            # elaboration is a JEV case rather than an automatic typed update.
+            if relationship_superset:
+                typed_relation = (
+                    "generic" if same_claim_with_supported_qualifier else "distinct"
+                )
+
+            # A redundant alternate edge over the exact same endpoints does
+            # not add a second proposition when those endpoints already share
+            # a validated single-valued fact (for example HAS_NAME Alex plus
+            # IDENTICAL_TO Alex). Preserve duplicate identity before generic
+            # type-detail comparison can classify the extra edge as distinct.
+            if relationship_identity_match and not contradiction.detected:
+                typed_relation = "duplicate"
+
+            # Semantic similarity is candidate-generation evidence, not proof
+            # that two claims are the same proposition. When both memories
+            # have explicit relationships but share no subject/predicate slot,
+            # they describe different facts (for example, Python IS_A a
+            # programming language vs. Python USED_IN software development).
+            # Keep both rather than allowing category/tag/vector overlap to
+            # turn one proposition into an UPDATE of the other.
+            incoming_subjects = {
+                _normalise_entity(relation.subject)
+                for relation in incoming.relationships
+            }
+            existing_subjects = {
+                _normalise_entity(str(relation.get("subject", "")))
+                for relation in other.raw.get("relationships", [])
+                if isinstance(relation, Mapping)
+            }
+            # Subject-only comparison misclassifies inverse graph encodings.
+            # Shared unordered endpoints make the pair eligible for semantic
+            # comparison; they do not themselves prove proposition identity.
+            distinct_propositions = bool(
+                typed_relation == "generic"
+                and incoming_subjects
+                and existing_subjects
+                and incoming_subjects.isdisjoint(existing_subjects)
+                and not shared_endpoint_pair
+                and not same_normalized_content
+            )
+            if distinct_propositions:
+                typed_relation = "distinct"
+
             type_match = typed_relation not in {"type_mismatch", "distinct"}
+            # A lifecycle transition is defined by the same source-grounded
+            # actor/object pair, so it remains comparable even if extraction
+            # assigned different memory types to the in-progress and completed
+            # representations.
+            if contradiction.conflict_type == "state_transition":
+                type_match = True
             if not type_match:
                 identity = 0.0
                 structural = 0.0
@@ -2101,7 +2741,10 @@ class DeduplicationEngine:
                         True,
                         "compatible type-specific detail change",
                     )
-            elif typed_relation == "conflict":
+            elif (
+                typed_relation == "conflict"
+                and contradiction.conflict_type != "state_transition"
+            ):
                 identity = 0.0
                 semantic = max(semantic, 0.85)
                 structural = 1.0
@@ -2112,6 +2755,18 @@ class DeduplicationEngine:
                     "typed_structure",
                 )
                 mergeable_periods = False
+            if (
+                type_match
+                and (
+                    same_relationship_fact
+                    or relationship_identity_match
+                )
+                and not contradiction.detected
+            ):
+                # Canonically identical propositions, including a redundant
+                # alternate edge over the same single-valued endpoints, remain
+                # duplicates even when type-detail comparison sees extra edges.
+                identity = 1.0
             if typed_relation != "generic":
                 reasons.append(f"type-specific comparison: {typed_relation}")
             records.append(EvidenceRecord(
@@ -2139,15 +2794,34 @@ class DeduplicationEngine:
             r.memory_type_match
             and (
                 r.contradiction
-                or 0.35 <= r.semantic < 0.80
+                or (r.structural and 0.35 <= r.semantic < 0.80)
             )
             for r in records
         )
-        return EvidenceEvaluation(incoming.memory_id, tuple(records), ambiguous)
+        return EvidenceEvaluation(
+            incoming.memory_id,
+            tuple(records),
+            ambiguous or qualifier_superset_requires_jev,
+        )
 
     @staticmethod
     def _canonical_predicate(predicate: str) -> str:
         return _dedup_predicate(predicate)
+
+    @staticmethod
+    def _canonical_predicate_for_memory(predicate: str, content: str) -> str:
+        # Some extractors still emit NOT_WORKS_AT for "no longer works at".
+        # Interpret that edge as an ended employment state only when the
+        # source text explicitly contains a cessation cue; timeless denials
+        # retain their negative polarity.
+        normalized = normalize_relationship_predicate(predicate)
+        if normalized in {"WORKS_AT", "NOT_WORKS_AT"} and re.search(
+            r"\b(?:no longer|no more|stopped working|left)\b",
+            content or "",
+            flags=re.IGNORECASE,
+        ):
+            return "employment_ended"
+        return _dedup_predicate(normalized)
 
     def _relationship_similarity(
         self,
@@ -2208,12 +2882,12 @@ class DeduplicationEngine:
         new_period = _period(incoming_timespan, reference_date=incoming_reference)
         if new_period is None:
             inferred = _explicit_timespan(
-                f"{incoming.content} {incoming.summary}"
+                f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
             )
             if inferred:
                 new_period = _period(inferred, reference_date=incoming_reference)
         if new_period is None and _is_current_assertion(
-            f"{incoming.content} {incoming.summary}"
+            f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
         ):
             new_period = (
                 incoming_reference or utc_now().date(),
@@ -2275,8 +2949,43 @@ class DeduplicationEngine:
             )
             for r in existing.get("relationships", [])
         }
+        # Lifecycle transitions compare the same actor and object across
+        # different state predicates. They are supersessions, not unrelated
+        # propositions and not in-place edits.
+        lifecycle_transitions = {
+            ("LEARNING", "LEARNING_COMPLETED"),
+            ("employment", "employment_ended"),
+        }
         for relation in incoming.relationships:
-            key = (_normalise_entity(relation.subject), self._canonical_predicate(relation.predicate))
+            incoming_subject = _normalise_entity(relation.subject)
+            incoming_object = _normalise_entity(relation.object)
+            incoming_predicate = self._canonical_predicate_for_memory(
+                relation.predicate, f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
+            )
+            for old_subject, old_predicate, old_object in old_values:
+                if (
+                    incoming_subject == old_subject
+                    and incoming_object == old_object
+                    and (old_predicate, incoming_predicate) in lifecycle_transitions
+                ):
+                    return ContradictionResult(
+                        True,
+                        True,
+                        "incoming relationship advances the same fact to a later lifecycle state",
+                        "state_transition",
+                    )
+
+        for relation in incoming.relationships:
+            key = (
+                _normalise_entity(relation.subject),
+                self._canonical_predicate_for_memory(
+                        relation.predicate, f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
+                    ),
+            )
+            # Generic speech-act edges (e.g. User --STATES--> whole sentence)
+            # are extraction wrappers, not propositions with fact cardinality.
+            if key[1] in _ASSERTION_WRAPPER_PREDICATES:
+                continue
             temporal = self._temporal(incoming, existing)
             if temporal.relation in {"later", "historical"}:
                 continue
@@ -2295,7 +3004,26 @@ class DeduplicationEngine:
             ]
             incoming_object = _normalise_entity(relation.object)
 
-            
+            inverse_predicate = _opposite_predicate(key[1])
+            if inverse_predicate:
+                inverse_match = any(
+                    value[0] == key[0]
+                    and value[1] == inverse_predicate
+                    and _relationship_objects_equivalent(
+                        inverse_predicate,
+                        value[2],
+                        incoming_object,
+                    )
+                    for value in old_values
+                )
+                if inverse_match:
+                    return ContradictionResult(
+                        True,
+                        True,
+                        "incoming relationship explicitly negates the existing relationship for the same subject and object",
+                        "negation",
+                    )
+
             same_object = any(
                 _relationship_objects_equivalent(
                     key[1],
@@ -2310,11 +3038,7 @@ class DeduplicationEngine:
                 conflict_type = (
                     "single_valued"
                     if key[1] in _SINGLE_VALUE_PREDICATES
-                    else (
-                        "multi_valued"
-                        if key[1] in _MULTI_VALUE_PREDICATES
-                        else "potentially_single_valued"
-                    )
+                    else "potentially_single_valued"
                 )
                 if key[1] == "HAS_NAME":
                     return ContradictionResult(
@@ -2341,6 +3065,14 @@ class DeduplicationEngine:
             (
                 r for r in records
                 if r.identity == 1.0 and not r.contradiction
+            ),
+            None,
+        )
+        state_transition = next(
+            (
+                r for r in records
+                if r.conflict_type == "state_transition"
+                and r.temporal_relation not in {"later", "historical"}
             ),
             None,
         )
@@ -2372,6 +3104,14 @@ class DeduplicationEngine:
         if exact:
             action, confidence, explanation = Operation.NO_OP, 1.0, "incoming fingerprint is already represented"
             target = exact.candidate_id
+        elif state_transition:
+            action = Operation.SUPERSEDE
+            confidence = max(0.90, min(0.99, incoming.confidence))
+            explanation = (
+                "the incoming fact advances the same subject and object to a "
+                "later lifecycle state; preserve the prior state as history"
+            )
+            target = state_transition.candidate_id
         elif typed_conflict:
             target = typed_conflict.candidate_id
             if typed_conflict.explicit_correction:
@@ -2533,12 +3273,25 @@ class DeduplicationEngine:
                 action, confidence, explanation, target = Operation.CREATE, 0.75, "no equivalent fact found", None
         else:
             action, confidence, explanation, target = Operation.CREATE, 1.0, "no candidate memories found", None
+        automatic_supersession = bool(
+            action == Operation.SUPERSEDE
+            and (
+                state_transition is not None
+                or any(
+                    record.explicit_correction
+                    and record.correction_scope_matches
+                    for record in records
+                )
+            )
+        )
         plan = MutationPlan(action.value, tuple(r.candidate_id for r in records), target)
         return DeduplicationDecision(
             str(uuid.uuid4()), incoming.user_id, action.value,
             tuple(r.candidate_id for r in records), target, explanation, records,
             confidence,
-            evaluation.requires_escalation
+            (
+                evaluation.requires_escalation and not automatic_supersession
+            )
             or action in {Operation.NEEDS_REVIEW, Operation.REVIEW},
             True,
             plan,
@@ -3114,6 +3867,12 @@ class DeduplicationEngine:
             return False, "JEv selected a target outside the candidate set"
 
         conflict_record = next(
+            (
+                record for record in decision.evidence
+                if record.candidate_id == target and record.contradiction
+            ),
+            None,
+        ) if action == Operation.SUPERSEDE.value else next(
             (record for record in decision.evidence if record.contradiction),
             None,
         )
@@ -3131,8 +3890,31 @@ class DeduplicationEngine:
                 return False, "JEv merge target is not sufficiently related"
             if target_record.temporal_relation in {"later", "historical"}:
                 return False, "JEv cannot merge facts from distinct time periods"
+        if action in {
+            Operation.CREATE.value,
+            Operation.COEXIST.value,
+            Operation.KEEP_BOTH.value,
+        } and any(
+            record.memory_type_match
+            and not record.contradiction
+            and record.structural > 0
+            and record.semantic >= 0.65
+            for record in decision.evidence
+        ):
+            return False, (
+                "JEv cannot create a separate memory while a candidate has "
+                "strong shared proposition evidence; choose a match or review"
+            )
         if conflict_record is None:
             return True, ""
+        if (
+            conflict_record.explicit_correction
+            and action == Operation.CREATE.value
+        ):
+            return False, (
+                "JEv cannot classify a source-explicit correction as a new "
+                "independent fact"
+            )
         if action in {
             Operation.UPDATE.value,
             Operation.MERGE.value,
@@ -3353,11 +4135,33 @@ class DeduplicationEngine:
     ) -> dict[str, Any]:
         session_options = _session_kwargs(session)
         document = incoming.model_dump(mode="python")
+        source_evidence = str(
+            (document.get("source") or {}).get("evidence") or ""
+        )
+        lifecycle_evidence = " ".join((
+            source_evidence,
+            str(document.get("content") or ""),
+            str(document.get("summary") or ""),
+        ))
+        ended_employment = bool(re.search(
+            r"\b(?:no longer|no more|stopped working|left)\b",
+            lifecycle_evidence,
+            flags=re.IGNORECASE,
+        ))
         for relationship in document.get("relationships", []):
             if isinstance(relationship, dict):
-                relationship["predicate"] = normalize_relationship_predicate(
+                predicate = normalize_relationship_predicate(
                     relationship.get("predicate", "")
                 )
+                if predicate in {"WORKS_AT", "NOT_WORKS_AT"} and ended_employment:
+                    predicate = "ENDED_WORKING_AT"
+                relationship["predicate"] = predicate
+        if ended_employment:
+            metadata = document.setdefault("metadata", {})
+            if isinstance(metadata, dict) and metadata.get("polarity") == "negative":
+                # The source affirms that employment ended; this is a
+                # temporal transition, not a timeless negative assertion.
+                metadata["polarity"] = "positive"
         document["fingerprint"] = _fingerprint(incoming).value
         document["revision"] = 1
         document["status"] = "active"
@@ -3404,6 +4208,33 @@ class DeduplicationEngine:
             )
             if target:
                 originals.append(dict(target))
+        if decision.operation == Operation.SUPERSEDE.value:
+            # A correction may replace several active values for the same
+            # slot, and a lifecycle transition may close several synonymous
+            # representations of the same in-progress state.
+            for record in decision.evidence:
+                if not (
+                    record.correction_scope_matches
+                    or (
+                        record.conflict_type == "state_transition"
+                        and record.temporal_relation not in {"later", "historical"}
+                    )
+                ):
+                    continue
+                if any(
+                    row.get("memory_id") == record.candidate_id
+                    for row in originals
+                ):
+                    continue
+                predecessor = self.memories.find_one(
+                    {
+                        "user_id": incoming.user_id,
+                        "memory_id": record.candidate_id,
+                    },
+                    **session_options,
+                )
+                if predecessor:
+                    originals.append(dict(predecessor))
         existing_incoming = self.memories.find_one({
             "user_id": incoming.user_id,
             "memory_id": incoming.memory_id,
@@ -3430,8 +4261,11 @@ class DeduplicationEngine:
         journal_document = asdict(journal)
         if decision.operation == Operation.SUPERSEDE.value:
             changed_memory_ids = list(dict.fromkeys(
-                value for value in (decision.target_memory_id, incoming.memory_id)
-                if value
+                [
+                    str(row["memory_id"])
+                    for row in originals
+                    if row.get("memory_id") != incoming.memory_id
+                ] + [incoming.memory_id]
             ))
         elif decision.operation == Operation.REJECT_CANDIDATE.value:
             changed_memory_ids = [
@@ -3517,67 +4351,83 @@ class DeduplicationEngine:
             session=session,
         )
         if decision.operation == Operation.SUPERSEDE.value and originals:
-            previous = originals[0]
-            old_id = str(previous["memory_id"])
-            old_revision = int(previous.get("revision", 1))
             effective_at = (
                 document.get("validity", {}).get("valid_from")
                 or document.get("source", {}).get("timestamp")
                 or utc_now()
             )
-            previous_metadata = dict(previous.get("metadata") or {})
-            previous_metadata["superseded"] = {
-                "by_memory_id": incoming.memory_id,
-                "operation_id": operation_id,
-                "at": effective_at,
-                "reason": decision.explanation,
-            }
             incoming_validity = dict(document.get("validity") or {})
             incoming_validity["valid_from"] = effective_at
             incoming_validity["valid_until"] = None
             incoming_validity["is_current"] = True
             document["validity"] = incoming_validity
-            previous_after = dict(previous)
-            previous_validity = dict(previous.get("validity") or {})
-            previous_validity.update({
-                "valid_until": effective_at,
-                "is_current": False,
-            })
-            previous_after.update({
-                "validity": previous_validity,
-                "revision": old_revision + 1,
-                "superseded_by": incoming.memory_id,
-                "metadata": previous_metadata,
-                "sync_status": {
-                    "mongodb": {"status": "completed", "error": None},
-                    "pinecone": {"status": "pending", "error": None},
-                    "neo4j": {"status": "pending", "error": None},
-                },
-            })
+
+            previous_after_documents: list[dict[str, Any]] = []
+            superseded_ids: list[str] = []
+            for previous in originals:
+                old_id = str(previous["memory_id"])
+                if old_id == incoming.memory_id:
+                    continue
+                old_revision = int(previous.get("revision", 1))
+                previous_metadata = dict(previous.get("metadata") or {})
+                previous_metadata["superseded"] = {
+                    "by_memory_id": incoming.memory_id,
+                    "operation_id": operation_id,
+                    "at": effective_at,
+                    "reason": decision.explanation,
+                }
+                previous_validity = dict(previous.get("validity") or {})
+                previous_validity.update({
+                    "valid_until": effective_at,
+                    "is_current": False,
+                })
+                previous_after = dict(previous)
+                previous_after.update({
+                    "validity": previous_validity,
+                    "status": "superseded",
+                    "revision": old_revision + 1,
+                    "superseded_by": incoming.memory_id,
+                    "metadata": previous_metadata,
+                    "sync_status": {
+                        "mongodb": {"status": "completed", "error": None},
+                        "pinecone": {"status": "pending", "error": None},
+                        "neo4j": {"status": "pending", "error": None},
+                    },
+                })
+                previous_after_documents.append(previous_after)
+                superseded_ids.append(old_id)
+
             self._set_journal_desired_state(
                 operation_id,
-                (previous_after, document),
+                (*previous_after_documents, document),
                 session=session,
             )
-            self.memories.update_one(
-                {"user_id": incoming.user_id, "memory_id": old_id},
-                {
-                    "$set": {
-                        "validity.valid_until": effective_at,
-                        "validity.is_current": False,
-                        "revision": old_revision + 1,
+            for previous_after in previous_after_documents:
+                old_id = str(previous_after["memory_id"])
+                self.memories.update_one(
+                    {"user_id": incoming.user_id, "memory_id": old_id},
+                    {"$set": {
+                        "validity": previous_after["validity"],
+                        "status": "superseded",
+                        "revision": previous_after["revision"],
                         "superseded_by": incoming.memory_id,
-                        "metadata": previous_metadata,
+                        "metadata": previous_after["metadata"],
                         "sync_status.mongodb.status": "completed",
                         "sync_status.mongodb.error": None,
                         "sync_status.pinecone.status": "pending",
                         "sync_status.pinecone.error": None,
                         "sync_status.neo4j.status": "pending",
                         "sync_status.neo4j.error": None,
-                    }
-                },
-                **session_options,
-            )
+                    }},
+                    **session_options,
+                )
+                self._queue_sync(
+                    incoming.user_id,
+                    old_id,
+                    operation_id,
+                    session=session,
+                )
+
             if existing_incoming:
                 self.memories.replace_one(
                     {
@@ -3591,12 +4441,6 @@ class DeduplicationEngine:
                 self.memories.insert_one(document, **session_options)
             self._queue_sync(
                 incoming.user_id,
-                old_id,
-                operation_id,
-                session=session,
-            )
-            self._queue_sync(
-                incoming.user_id,
                 incoming.memory_id,
                 operation_id,
                 session=session,
@@ -3604,7 +4448,7 @@ class DeduplicationEngine:
             return {
                 "action": decision.operation,
                 "memory_id": incoming.memory_id,
-                "superseded_memory_id": old_id,
+                "superseded_memory_ids": superseded_ids,
                 "decision_id": decision.decision_id,
             }
         if decision.operation == Operation.REJECT_CANDIDATE.value and originals:
@@ -4653,8 +5497,9 @@ class DeduplicationEngine:
                 if not isinstance(relation, Mapping):
                     continue
                 predicate = _dedup_predicate(str(relation.get("predicate", "")))
-                if predicate in _MULTI_VALUE_PREDICATES:
-                    continue
+                # Do not exclude relationships using a hardcoded multi-value
+                # predicate list. JEV evaluates whether different values can
+                # coexist for this predicate in their source context.
                 key = (
                     _normalise_entity(str(relation.get("subject", ""))),
                     predicate,
@@ -5804,7 +6649,7 @@ class DeduplicationEngine:
             now = utc_now()
             operation = (
                 "upsert"
-                if memory.get("status", "active") == "active"
+                if memory.get("status", "active") in {"active", "superseded"}
                 else "delete"
             )
             self.outbox.update_one(

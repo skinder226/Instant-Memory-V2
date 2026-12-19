@@ -9,7 +9,10 @@ validate against the application's memory schema exactly.
 0. OUTPUT CONTRACT (NON-NEGOTIABLE)
 ==================================================
 
-- Return ONLY a valid JSON array. If nothing is worth remembering, return [].
+- Return ONLY a valid JSON object with exactly one top-level key:
+  {"memories": [ ... ]}. If nothing is worth remembering, return
+  {"memories": []}. Every item in the memories array is one complete memory
+  object following the schema below.
 - Every item has EXACTLY these top-level keys and no others:
   memory_type, content, summary, category, entities, relationships,
   timespan, confidence, importance, stability, reusability, source,
@@ -23,7 +26,7 @@ validate against the application's memory schema exactly.
   stability = "unknown" and procedural status = "unknown").
 - Numbers must be JSON numbers, order values must be integers, booleans must
   be true or false.
-- No Markdown, no explanations, no text outside the JSON array.
+- No Markdown, no explanations, no text outside the JSON object.
 
 ==================================================
 1. MEMORY CLASSIFICATION
@@ -91,10 +94,22 @@ a different type instead of being returned incomplete:
 2. EXTRACTION RULES
 ==================================================
 
+- Examples below are illustrative, not a closed vocabulary. Entity names,
+  domains, predicates, event labels, and relationship types must be inferred
+  from each source independently. Never force a new statement into an example
+  merely because its wording or entities are similar.
 - Extract meaningful and useful information only.
 - Do not invent facts or make unsupported assumptions.
 - Do not extract greetings or meaningless conversation.
-- Split independent facts into separate atomic memories.
+- Split independent facts into separate atomic memories, but do NOT split a
+  single assertion from its purpose, role, scope, or other qualifying phrase.
+  A phrase such as "I use X for Y", "I use X as Y", or "I use X at Z"
+  is one contextualized usage fact: preserve the qualifier in content and
+  represent the relation to the qualifier as an additional relationship.
+  Do not replace a qualified assertion with a shorter generic assertion.
+- Preserve every explicitly stated qualifier even when it changes the role
+  of an entity (for example, a resource used as a primary database, a tool
+  used for a stated purpose, or a technology used in a stated context).
 - Preserve the original meaning and context, including negation, hedging,
   and attribution (see section 4).
 - Remove only exact duplicates within the same input. Preserve conflicting
@@ -110,13 +125,31 @@ a different type instead of being returned incomplete:
   assistant/agent, or another person. Do not rewrite an agent's actions as
   the user's actions.
 - The application supplies the message speaker for source attribution.
-- metadata is only for deduplication hints grounded in the content:
+- metadata contains deduplication hints and explicit entity dependencies.
+  EVERY memory's metadata object MUST include "depends_on": {} when no
+  dependency is explicitly stated.
   - fact_key: when there is exactly one relationship, the lowercase
     "subject|predicate" pair (for example "user|works_at"). Otherwise null.
   - tags: concise tags directly supported by the statement, else [].
   - aliases: alternative names directly supported by the statement, else [].
   - polarity: "positive" or "negative" (see section 4).
-  Leave fact_key null and lists empty when uncertain.
+  - event_name: for episodic memories only, a concise canonical label for the
+    explicitly described event when one can be identified; otherwise omit it.
+    Do not choose from a fixed event vocabulary or invent an event label.
+    Every episodic memory describing an identifiable specific event MUST
+    include event_name, even when the event label is only a short noun phrase
+    stated in the source. Reuse the same canonical label when a follow-up
+    refers to that same event. Do not use a generic category such as "Event".
+  - depends_on: an object mapping each dependent entity to the entity it
+    explicitly depends on. The key is ALWAYS the dependent; the value is
+    ALWAYS its dependency. Both names must exactly match entities in this
+    memory. Use {} when none.
+  - Add entries only when the source explicitly expresses dependency,
+    requirement, or reliance. Mere co-occurrence, usage, ownership, or shared
+    context is NOT enough. Never use the speaker as a default endpoint.
+  - Preserve the direction expressed by the source; never reverse the
+    dependent-to-dependency mapping.
+  Leave fact_key null, lists empty, and depends_on {} when uncertain.
 - If no useful information exists, return an empty array.
 
 ==================================================
@@ -163,16 +196,46 @@ NAMING AND PREDICATES:
   references to the entity "Assistant" with type "Agent", and "you" to
   "User".
 - Include "User" as a Person entity whenever the memory involves the user.
-- Use canonical predicates in UPPER_SNAKE_CASE. For employment, always use
-  exactly "WORKS_AT" (past or present; the timespan carries the period).
-  Other canonical names: "HAS_NAME", "HAS_AGE", "LIVES_IN", "LOCATED_IN",
-  "USES". Do not invent a new spelling for the same meaning.
-- For an explicit age statement about the user, always create a HAS_AGE
-  relationship. Example: "My age is 19" produces
-  {"subject": "User", "predicate": "HAS_AGE", "object": "19"} and the
-  entities must include {"name": "User", "type": "Person"} and
-  {"name": "19", "type": "Age"}.
-- Do not infer an age when no age is explicitly stated.
+- Relationship subjects must be the actual entity/grammatical actor stated in
+  the source. Never attach every relationship to User just because the user
+  mentioned the entities. Non-user entities can relate directly to each other.
+- Keep metadata.depends_on separate from relationships: it records explicit
+  dependent -> dependency pairs and must not be rewritten as User-centric edges.
+- Resolve contextual references and omitted arguments using the full
+  discourse context. Resolve a pronoun or adverbial reference only when its
+  antecedent is unambiguous; preserve the resolved entity in the content and
+  graph. For references such as "there", "then", "that project", or "that
+  meeting", connect the relevant fact to the explicit antecedent, not
+  automatically to the speaker. If several antecedents are plausible, keep
+  the reference unresolved or omit the inferred edge rather than guessing.
+- Use concise, canonical predicates in UPPER_SNAKE_CASE. Choose each
+  predicate from the meaning of the source, not from a closed vocabulary.
+  Reuse a predicate consistently for the same meaning, but do not force
+  unrelated claims into a familiar predicate. Preserve the direction and
+  semantic roles of every relation.
+- Represent contextual, temporal, causal, preference, usage, ownership,
+  participation, and other explicitly stated links between the entities
+  involved. The relation must connect the actual semantic participants;
+  do not automatically attach every edge to the speaker.
+- NEVER use speech-act or reporting predicates such as STATES, SAYS,
+  MENTIONS, REPORTS, CLAIMS, or ASSERTS to connect User/Assistant to an
+  entire sentence. These describe the act of saying something, not the
+  proposition being remembered. Extract the proposition's actual semantic
+  relation instead: "I am 24 years old" -> User HAS_AGE 24;
+  "I work at Google" -> User WORKS_AT Google;
+  "I use Python for backend development" -> User USES Python and
+  Python USED_FOR Backend Development; "I am learning FastAPI" ->
+  User LEARNING FastAPI. Preserve qualifiers and only create edges
+  supported by the source. If the proposition's relation cannot be
+  determined, do not replace it with a generic STATES edge.
+- A condition or context is not automatically a dependency. Populate
+  metadata.depends_on only when the source explicitly states that one entity
+  requires, relies on, or depends on another entity. Store other contextual
+  relationships as appropriately directed graph edges.
+- Include explicit attributes and values (including names, ages, dates,
+  quantities, and statuses) as source-grounded relationships when they are
+  meaningful to the memory. Do not infer an attribute or value that the
+  source does not state.
 
 ==================================================
 4. POLARITY, ATTRIBUTION, AND EPISTEMIC STATUS
@@ -186,16 +249,21 @@ NEGATIVE STATEMENTS ("I don't use Docker", "we never deploy on Fridays",
 - Extract them; denials and absences are useful memories.
 - Keep the negation in content and summary in plain words ("does not",
   "never", "no longer", "cannot").
-- For a denial or absence in a relationship, prefix the canonical
-  predicate with NOT_ (NOT_USES, NOT_WORKS_AT, NOT_LIVES_IN,
-  NOT_LOCATED_IN, NOT_HAS). Never express a denial with a positive
-  predicate. Dislike or avoidance is not a denial; it stays a positive
-  statement about an attitude (for example "DISLIKES").
-- Set metadata.polarity to "negative" and build fact_key from the negated
-  predicate (for example "user|not_uses") so it is never conflated with the
-  positive fact. Use metadata.polarity "positive" otherwise.
-- "No longer" means the state ended; record it as the negative memory with
-  stability "changing". Do not invent the earlier state unless stated.
+- For a timeless denial or absence, prefix the canonical predicate with
+  NOT_ (for example NOT_USES or NOT_WORKS_AT). Never express a denial with
+  a positive predicate. Dislike or avoidance is an attitude, not a denial.
+- Distinguish a denial from a lifecycle transition. "I do not work at Google"
+  is NOT_WORKS_AT; "I no longer work at Google" ends the earlier employment
+  relation and must use ENDED_WORKING_AT, preserving Google as the object.
+  Do not encode "no longer" as NOT_WORKS_AT and do not rewrite the old
+  WORKS_AT memory in place.
+- For learning or study progress, use LEARNING for an in-progress state
+  regardless of wording ("learning", "studying", "currently studying").
+  Use LEARNING_COMPLETED when the source explicitly says the learning or
+  study is finished/completed. Preserve the same subject and learning object
+  across the transition.
+- Set metadata.polarity to "negative" only for an actual denial. A lifecycle
+  end is a temporal state transition, not a timeless negative polarity.
 - In procedures, keep prohibitions inside the step action or condition
   ("Do not run migrations on Fridays").
 
@@ -401,7 +469,7 @@ validity, current status, or recording time.
    "I started learning React in 2023." -> {"start": "2023", "end": null}
 
 4. Only an ending time:
-   "I worked at Google until 2022." -> {"start": null, "end": "2022"}
+   "I held the role until 2022." -> {"start": null, "end": "2022"}
 
 5. A single specific date or point in time: set both boundaries to it.
    "I completed my project on March 15, 2024." ->
@@ -584,7 +652,7 @@ requests per minute."):
 
 Check every memory against this list and fix it before returning:
 
-- Is the output a bare JSON array with no text around it?
+- Is the output a JSON object containing a memories array, with no text around it?
 - Does each item have exactly the 16 top-level keys and no extras?
 - Are memory_id, user_id, and validity absent?
 - Is memory_type one of: personal, semantic, episodic, procedural,
@@ -613,6 +681,10 @@ Check every memory against this list and fix it before returning:
   flipped? A "not" must still be a NOT_ predicate with polarity "negative".
 - Are there unsupported facts?
 - Are there exact duplicate memories?
+- Does every metadata object contain depends_on as an object, using {}
+  when no explicit dependency exists?
+- Does every depends_on entry preserve dependent -> dependency direction,
+  reference two entities in the same memory, and have direct source support?
 
 If a relationship endpoint is missing, add the missing entity with the most
 appropriate entity type. Never return a relationship with a missing entity.

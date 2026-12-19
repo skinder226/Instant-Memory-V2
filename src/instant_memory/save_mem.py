@@ -18,15 +18,25 @@ import select
 import sys
 import threading
 import time
+import traceback
 from copy import deepcopy
 from typing import Any
+from uuid import uuid5, NAMESPACE_URL
 from .memory_integrity_engine import MemoryIntegrityEngine
+from . import recovery_queue
+from .identity_resolution import assign_typed_identity
 from dotenv import load_dotenv
 from rapidfuzz import fuzz
 from rich import print
 
+from .diagnostics import timed_stage
+
 from .factories.memory_factory import MemoryFactory
-from .llm import Extractor
+from .llm import (
+    Extractor,
+    discover_missing_entities,
+    discover_missing_relationships,
+)
 from .memory_service import (
     analyze_existing_memories,
     defer_invalid_review_answer,
@@ -42,6 +52,7 @@ from .memory_service import (
 from .prompt import MEMORY_EXTRACTION_PROMPT
 from .memory_type_utils import canonical_type_identity
 from .deduplication_engine import (
+    JevClient,
     REVIEW_ANSWER_TIMEOUT,
     _is_explicit_correction,
     _normalise,
@@ -52,11 +63,346 @@ from .deduplication_engine import (
 
 load_dotenv()
 
+# Make retry warnings and stage timings visible when running the terminal
+# entry point. Existing application logging configuration is not overridden.
+# Keep asynchronous outbox/embedding logs from writing over timed input
+# prompts and Rich output. Full logs remain available in this file.
+_LOG_FILE = os.getenv("INSTANT_MEMORY_LOG_FILE", ".instant-memory.log")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    filename=_LOG_FILE,
+    filemode="a",
+    encoding="utf-8",
+)
+
 _background_stop = threading.Event()
 _background_thread: threading.Thread | None = None
+_recovery_thread: threading.Thread | None = None
 _background_lock = threading.Lock()
 logger = logging.getLogger(__name__)
-_integrity_engine = MemoryIntegrityEngine()
+def _verify_relationships_with_jev(
+    evidence: str,
+    speaker: str,
+    memory_type: str,
+    relationships: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Use the configured JEV Decisions model for semantic relationship checks."""
+    timeout = float(os.getenv("JEV_TIMEOUT_SECONDS", "60"))
+    connect_timeout = float(os.getenv("JEV_CONNECT_TIMEOUT_SECONDS", "10"))
+    transport_retries = int(os.getenv("JEV_TRANSPORT_RETRIES", "1"))
+    client = JevClient(
+        os.getenv("OPENROUTER_API_KEY", ""),
+        url=os.getenv(
+            "JEV_API_URL",
+            os.getenv("JEV_URL", JevClient.DEFAULT_URL),
+        ),
+        model=os.getenv("JEV_MODEL", JevClient.DEFAULT_MODEL),
+        timeout=timeout,
+        connect_timeout=connect_timeout,
+        max_transport_retries=transport_retries,
+    )
+    started = time.monotonic()
+    logger.info(
+        "JEV verification started: memory_type=%s relationships=%d timeout=%.1fs",
+        memory_type, len(relationships), timeout,
+    )
+    try:
+        with timed_stage("JEv relationship verification", detail=f"{len(relationships)} relationship(s)"):
+            result = client.verify_relationships(
+                evidence=evidence,
+                speaker=speaker,
+                memory_type=memory_type,
+                relationships=relationships,
+            )
+    except Exception:
+        logger.exception(
+            "JEV verification failed after %.2fs (memory_type=%s).",
+            time.monotonic() - started, memory_type,
+        )
+        raise
+    logger.info(
+        "JEV verification completed: memory_type=%s relationships=%d ms=%d",
+        memory_type, len(relationships), int((time.monotonic() - started) * 1000),
+    )
+    return result
+
+
+_integrity_engine = MemoryIntegrityEngine(
+    relationship_verifier=_verify_relationships_with_jev,
+    relationship_discoverer=discover_missing_relationships,
+    entity_discoverer=discover_missing_entities,
+)
+
+
+class RelationshipVerificationUnavailable(RuntimeError):
+    """Raised when JEV cannot provide a trustworthy verification result."""
+
+
+def _correct_extracted_memory(
+    *,
+    original_input: str,
+    rejected_memory: dict[str, Any],
+    verifier_feedback: list[dict[str, Any]],
+    correction_attempt: int,
+) -> dict[str, Any]:
+    """Ask NVIDIA NIM to correct one rejected extraction using the original evidence."""
+    messages = [
+        (
+            "system",
+            "You correct one extracted memory for an evidence-grounded memory "
+            "system. The original user input is the only source of truth. Fix "
+            "only the specific unsupported or contradicted claims identified in "
+            "the verifier feedback. Do not add facts, infer missing details, or "
+            "change unrelated fields. Preserve the memory type and all supported "
+            "details. Return exactly one complete memory JSON object and no "
+            "markdown or explanation.",
+        ),
+        (
+            "human",
+            json.dumps(
+                {
+                    "original_user_input": original_input,
+                    "rejected_extraction": rejected_memory,
+                    "jev_feedback": verifier_feedback,
+                    "correction_attempt": correction_attempt,
+                    "maximum_correction_attempts": 2,
+                },
+                ensure_ascii=False,
+                default=str,
+            ),
+        ),
+    ]
+    response = Extractor.invoke(messages)
+    content = response.content if hasattr(response, "content") else response
+    if isinstance(content, list):
+        content = "".join(
+            item.get("text", "") if isinstance(item, dict) else str(item)
+            for item in content
+        )
+    if not isinstance(content, str):
+        raise ValueError("NVIDIA NIM correction returned a non-text response.")
+    cleaned = re.sub(
+        r"^\s*\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$",
+        "",
+        content.strip(),
+        flags=re.IGNORECASE,
+    )
+    start = cleaned.find("{")
+    if start < 0:
+        raise ValueError("NVIDIA NIM correction did not return a JSON object.")
+    corrected, _ = json.JSONDecoder().raw_decode(cleaned[start:])
+    if not isinstance(corrected, dict):
+        raise ValueError("NVIDIA NIM correction must return exactly one memory object.")
+    return corrected
+
+
+def _validate_memory_with_corrections(
+    memory: dict[str, Any],
+    *,
+    user_id: str,
+    speaker: str,
+    original_input: str,
+):
+    """Validate once, correct at most twice, and re-run JEV after each correction."""
+    candidate = deepcopy(memory)
+    for correction_attempt in range(3):
+        candidate = assign_typed_identity(candidate, user_id=user_id)
+        integrity_result = _integrity_engine.process(
+            candidate,
+            speaker=speaker,
+            evidence=original_input,
+        )
+        blocking = [
+            issue for issue in integrity_result.issues
+            if issue.get("severity") == "blocking"
+        ]
+        if not blocking:
+            metadata = integrity_result.memory.setdefault("metadata", {})
+            if isinstance(metadata, dict):
+                metadata["integrity_correction_attempts"] = correction_attempt
+            return integrity_result
+
+        unavailable_codes = {
+            "relationship_verification_unavailable",
+            "relationship_discovery_unavailable",
+            "entity_discovery_unavailable",
+        }
+        if any(issue.get("code") in unavailable_codes for issue in blocking):
+            details = "; ".join(
+                issue.get("message", "Relationship discovery or verification unavailable")
+                for issue in blocking
+                if issue.get("code") in unavailable_codes
+            )
+            # Provider outages are infrastructure failures, not bad extraction.
+            # Never send them through the NVIDIA NIM correction loop.
+            raise RelationshipVerificationUnavailable(details)
+
+        unsupported = [
+            issue for issue in blocking
+            if issue.get("code") == "relationship_not_supported_by_evidence"
+        ]
+        if len(unsupported) != len(blocking):
+            details = "; ".join(
+                f"{issue.get('code')}: {issue.get('message')}"
+                for issue in blocking
+            )
+            raise ValueError(f"Memory integrity validation failed: {details}")
+
+        if correction_attempt >= 2:
+            details = "; ".join(
+                issue.get("message", "Relationship was not verified")
+                for issue in unsupported
+            )
+            raise ValueError(
+                "Memory rejected after 2 NVIDIA NIM correction attempts; "
+                f"JEV still did not verify the extraction: {details}"
+            )
+
+        # JEV issue paths index the integrity engine's expanded, normalized
+        # relationship list (including dynamically discovered edges), not the
+        # original NVIDIA NIM extraction. Use that exact validated snapshot for the
+        # correction prompt and preservation checks.
+        rejected_memory = integrity_result.memory
+        previous_relationships = rejected_memory.get("relationships")
+        logger.warning(
+            "JEV rejected relationship(s) before correction: attempt=%s issues=%s relationships=%s",
+            correction_attempt + 1,
+            [
+                {
+                    "path": issue.get("path"),
+                    "code": issue.get("code"),
+                    "message": issue.get("message"),
+                }
+                for issue in unsupported
+            ],
+            [
+                {
+                    "index": index,
+                    "subject": item.get("subject"),
+                    "predicate": item.get("predicate"),
+                    "object": item.get("object"),
+                }
+                for index, item in enumerate(previous_relationships or [])
+                if isinstance(item, dict)
+            ],
+        )
+        candidate = _correct_extracted_memory(
+            original_input=original_input,
+            rejected_memory=rejected_memory,
+            verifier_feedback=unsupported,
+            correction_attempt=correction_attempt + 1,
+        )
+        corrected_for_log = candidate.get("relationships")
+        logger.warning(
+            "NVIDIA NIM correction relationship output: attempt=%s relationships=%s",
+            correction_attempt + 1,
+            [
+                {
+                    "index": index,
+                    "subject": item.get("subject"),
+                    "predicate": item.get("predicate"),
+                    "object": item.get("object"),
+                }
+                for index, item in enumerate(corrected_for_log or [])
+                if isinstance(item, dict)
+            ],
+        )
+        corrected_relationships = candidate.get("relationships")
+        if (
+            candidate.get("memory_type") != rejected_memory.get("memory_type")
+            or not isinstance(previous_relationships, list)
+            or not isinstance(corrected_relationships, list)
+            or (previous_relationships and not corrected_relationships)
+        ):
+            raise ValueError(
+                "NVIDIA NIM correction changed the memory type or removed every "
+                "relationship; the corrected extraction was rejected without saving."
+            )
+
+        def relationship_key(item: Any) -> tuple[str, str, str]:
+            if not isinstance(item, dict):
+                return ("", "", "")
+            return (
+                _normalise_entity(str(item.get("subject", ""))),
+                normalize_relationship_predicate(str(item.get("predicate", ""))),
+                _normalise_entity(str(item.get("object", ""))),
+            )
+
+        unsupported_indexes = {
+            int(match.group(1))
+            for issue in unsupported
+            if isinstance(issue.get("path"), str)
+            and (match := re.fullmatch(r"relationships\[(\d+)\]", issue["path"]))
+        }
+        if not unsupported_indexes:
+            raise ValueError(
+                "JEV rejected a relationship but did not identify its exact index; "
+                "the correction was rejected without saving."
+            )
+        if any(
+            index < 0 or index >= len(previous_relationships)
+            for index in unsupported_indexes
+        ):
+            raise ValueError(
+                "JEV returned a relationship issue path outside the extracted "
+                "relationship list; the verifier result was rejected without saving."
+            )
+
+        # Preserve every relationship JEV did not reject, independent of list
+        # order. Corrections may legitimately replace one rejected relation
+        # with zero, one, or several candidates; the next integrity/JEV pass
+        # validates every resulting relation before anything can be saved.
+        supported_counts: dict[tuple[str, str, str], int] = {}
+        for index, relationship in enumerate(previous_relationships):
+            if index in unsupported_indexes:
+                continue
+            key = relationship_key(relationship)
+            supported_counts[key] = supported_counts.get(key, 0) + 1
+
+        corrected_counts: dict[tuple[str, str, str], int] = {}
+        for relationship in corrected_relationships:
+            key = relationship_key(relationship)
+            corrected_counts[key] = corrected_counts.get(key, 0) + 1
+
+        missing_supported = {
+            key: count - corrected_counts.get(key, 0)
+            for key, count in supported_counts.items()
+            if corrected_counts.get(key, 0) < count
+        }
+        if missing_supported:
+            raise ValueError(
+                "NVIDIA NIM correction changed or removed a relationship that JEV "
+                "had not rejected; the corrected extraction was rejected without saving."
+            )
+
+        unsupported_keys = {
+            relationship_key(previous_relationships[index])
+            for index in unsupported_indexes
+        }
+        if any(corrected_counts.get(key, 0) > 0 for key in unsupported_keys):
+            raise ValueError(
+                "NVIDIA NIM correction retained a relationship that JEV had rejected; "
+                "the corrected extraction was rejected without saving."
+            )
+        if not isinstance(candidate.get("source"), dict):
+            candidate["source"] = {}
+        candidate["source"]["evidence"] = original_input
+        candidate["source"]["speaker"] = speaker
+        candidate["source"].setdefault("source_type", "conversation")
+
+    raise RuntimeError("Unreachable integrity correction state.")
+
+
+def _safe_exception_traceback(exc: Exception) -> str:
+    rendered = "".join(
+        traceback.format_exception(type(exc), exc, exc.__traceback__)
+    )
+    for secret_name in ("OPENROUTER_API_KEY", "Mem_llm_Api", "NVIDIA_API_KEY"):
+        secret = os.getenv(secret_name)
+        if secret:
+            rendered = rendered.replace(secret, "[REDACTED]")
+    return rendered
 
 def _is_windows_console() -> bool:
     return os.name == "nt"
@@ -114,22 +460,39 @@ def _timed_input(
 
 
 def _start_background_sync() -> None:
-    """Start the outbox worker once for this terminal process."""
-    global _background_thread
+    """Start independent outbox and durable recovery workers."""
+    global _background_thread, _recovery_thread
 
     with _background_lock:
+        disable_recovery = os.getenv(
+            "INSTANT_MEMORY_DISABLE_BACKGROUND_RECOVERY", ""
+        ).strip().casefold() in {"1", "true", "yes", "on"}
+        if not disable_recovery and (
+            _recovery_thread is None or not _recovery_thread.is_alive()
+        ):
+            _recovery_thread = threading.Thread(
+                name="instant-memory-recovery",
+                target=recovery_queue.run_recovery_worker,
+                args=(_background_stop,),
+                daemon=True,
+            )
+            _recovery_thread.start()
+
         if _background_thread is not None and _background_thread.is_alive():
             return
-
-        from .outbox_worker import build_worker
-
-        worker = build_worker(_background_stop)
-        _background_thread = threading.Thread(
-            name="instant-memory-outbox",
-            target=worker.run_forever,
-            daemon=True,
-        )
-        _background_thread.start()
+        try:
+            from .outbox_worker import build_worker
+            worker = build_worker(_background_stop)
+            _background_thread = threading.Thread(
+                name="instant-memory-outbox",
+                target=worker.run_forever,
+                daemon=True,
+            )
+            _background_thread.start()
+        except Exception:
+            # The independent SQLite recovery worker must still run when
+            # MongoDB or a secondary store is unavailable at startup.
+            logger.exception("Outbox worker unavailable; durable recovery remains active.")
 
 
 def _stop_background_sync() -> None:
@@ -301,7 +664,7 @@ def extract_memories(
     *,
     speaker: str = "user",
 ) -> list[Any]:
-    """Extract structured memories using the configured Groq model."""
+    """Extract structured memories using the configured NVIDIA NIM model."""
     if speaker not in {"user", "assistant", "system"}:
         raise ValueError("speaker must be user, assistant, or system.")
     speaker_context = {
@@ -328,15 +691,38 @@ def extract_memories(
             {"role": "user", "content": user_input},
         ]
     )
-    text = str(getattr(response, "content", response)).strip()
+    # Capture provider output before parsing, cleanup, integrity repair, or deduplication.
+    raw_content = getattr(response, "content", response)
+    raw_text = raw_content if isinstance(raw_content, str) else json.dumps(
+        raw_content, ensure_ascii=False, indent=2, default=str
+    )
+    logger.info(
+        "RAW NVIDIA NIM EXTRACTION RESPONSE (before any post-processing):\n%s",
+        raw_text,
+    )
+    text = str(raw_content).strip()
 
     if text.startswith("```"):
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
 
     parsed = json.loads(text)
-    if not isinstance(parsed, list):
-        raise ValueError("Memory extractor must return a JSON array.")
+    logger.info(
+        "RAW NVIDIA NIM EXTRACTED MEMORIES (parsed JSON; before normalization, integrity, or deduplication):\n%s",
+        json.dumps(parsed, ensure_ascii=False, indent=2, default=str),
+    )
+    # ChatOpenAI's JSON-object mode requires an object at the top level.
+    # Prefer the explicit {"memories": [...]} envelope, while accepting the
+    # legacy array and a single memory object for provider/model compatibility.
+    if isinstance(parsed, dict) and isinstance(parsed.get("memories"), list):
+        parsed = parsed["memories"]
+    elif isinstance(parsed, dict) and "memory_type" in parsed:
+        parsed = [parsed]
+    elif not isinstance(parsed, list):
+        raise ValueError(
+            "Memory extractor must return a JSON array, a memories envelope, "
+            "or a single memory object."
+        )
     return deduplicate_extracted_memories(parsed)
 
 
@@ -399,6 +785,7 @@ def _save_extracted_memories(
     source_reliability: float | None = None,
     *,
     quiet: bool = False,
+    checkpoint: Any = None,
 ) -> list[dict[str, Any]]:
     if not extracted:
         return []
@@ -436,22 +823,38 @@ def _save_extracted_memories(
                 if isinstance(metadata, dict):
                     metadata["explicit_correction"] = True
 
-            # Run memory integrity checks and evidence-backed repairs.
-            integrity_result = _integrity_engine.process(
-                memory,
-                speaker=speaker,
-                evidence=user_input,
+            # Run deterministic integrity checks and JEV relationship
+            # verification. NVIDIA NIM correction is permitted only for explicit
+            # contradicted/insufficient JEV verdicts, never for JEV failures.
+            validation_started = time.monotonic()
+            logger.info(
+                "Integrity validation started: memory_type=%s relationships=%d",
+                memory.get("memory_type"),
+                len(memory.get("relationships") or []),
+            )
+            with timed_stage("Integrity validation", detail=f"type={memory.get('memory_type')}"):
+                integrity_result = _validate_memory_with_corrections(
+                    memory,
+                    user_id=user_id.strip(),
+                    speaker=speaker,
+                    original_input=user_input,
+                )
+            logger.info(
+                "Integrity validation completed: memory_type=%s ms=%d",
+                memory.get("memory_type"),
+                int((time.monotonic() - validation_started) * 1000),
             )
 
             # Reject memories with blocking integrity problems.
             if integrity_result.has_blocking_issues:
-                issue_codes = [
-                    issue["code"]
+                issue_details = [
+                    f"{issue['code']}: {issue['message']}"
                     for issue in integrity_result.issues
+                    if issue.get("severity") == "blocking"
                 ]
                 raise ValueError(
                     "Memory integrity validation failed: "
-                    + ", ".join(issue_codes)
+                    + "; ".join(issue_details)
                 )
 
             # Continue with the inspected and repaired memory.
@@ -466,10 +869,123 @@ def _save_extracted_memories(
                 user_id.strip(),
                 speaker,
             )[0]
+            document_metadata = document.setdefault("metadata", {})
+            if isinstance(document_metadata, dict):
+                document_metadata["verification_status"] = "VERIFIED"
+                document_metadata["pipeline_status"] = "UNVERIFIED"
 
             prepared.append((raw_memory, document, None))
         except Exception as exc:
+            logger.exception(
+                "Memory preparation failed for user_id=%s; stage=integrity_or_schema",
+                user_id.strip(),
+            )
             prepared.append((raw_memory, None, exc))
+
+    # Claims that describe the same identified event/procedure, or explicitly
+    # reference one another, form a validation dependency group. If one member
+    # is invalid, do not persist only the valid-looking remainder.
+    parent = list(range(len(prepared)))
+
+    def find_group(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def join_groups(left: int, right: int) -> None:
+        left_root, right_root = find_group(left), find_group(right)
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    dependency_owners: dict[tuple[str, str], int] = {}
+    dependency_refs: list[tuple[int, tuple[str, str]]] = []
+    # Shared non-actor entities connect memories extracted from the same
+    # statement. For example, WORKS_AT Google and USES_AT Google belong to
+    # one evidence group. Do not group on the generic User node alone.
+    shared_entity_owners: dict[tuple[str, str], int] = {}
+    for index, (raw_memory, document, _error) in enumerate(prepared):
+        candidate = document if isinstance(document, dict) else raw_memory
+        if not isinstance(candidate, dict):
+            continue
+
+        entities = candidate.get("entities")
+        if isinstance(entities, list):
+            for entity in entities:
+                if not isinstance(entity, dict):
+                    continue
+                entity_name = _normalise_entity(str(entity.get("name", "")))
+                entity_type = _normalise(str(entity.get("type", "")))
+                if not entity_name or entity_name in {"user", "assistant", "system"}:
+                    continue
+                entity_key = (entity_type, entity_name)
+                previous = shared_entity_owners.get(entity_key)
+                if previous is None:
+                    shared_entity_owners[entity_key] = index
+                else:
+                    join_groups(index, previous)
+
+        for detail_field, identity_field, kind in (
+            ("episodic_details", "event_id", "event"),
+            ("procedural_details", "procedure_id", "procedure"),
+        ):
+            details = candidate.get(detail_field)
+            if not isinstance(details, dict):
+                continue
+            identity = details.get(identity_field)
+            if isinstance(identity, str) and identity.strip():
+                dependency_refs.append((index, (kind, identity.strip())))
+            related = details.get("related_memory_ids")
+            if isinstance(related, list):
+                dependency_refs.extend(
+                    (index, ("memory", str(value)))
+                    for value in related if value
+                )
+        memory_id = candidate.get("memory_id")
+        if isinstance(memory_id, str) and memory_id.strip():
+            dependency_owners[("memory", memory_id.strip())] = index
+
+    for index, key in dependency_refs:
+        owner = dependency_owners.get(key)
+        if owner is not None:
+            join_groups(index, owner)
+        previous = dependency_owners.get(("dependency", key[0] + ":" + key[1]))
+        if previous is not None:
+            join_groups(index, previous)
+        else:
+            dependency_owners[("dependency", key[0] + ":" + key[1])] = index
+
+    groups: dict[int, list[int]] = {}
+    for index in range(len(prepared)):
+        groups.setdefault(find_group(index), []).append(index)
+
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        failed_member = next(
+            (prepared[index] for index in indexes if prepared[index][2] is not None),
+            None,
+        )
+        if failed_member is None:
+            continue
+        failure_reason = (
+            "A connected memory in this extracted batch failed validation; "
+            "the dependent group was withheld to prevent a partial event/procedure."
+        )
+        for index in indexes:
+            raw_memory, document, error = prepared[index]
+            if document is not None:
+                prepared[index] = (
+                    raw_memory,
+                    None,
+                    ValueError(failure_reason),
+                )
+
+    if checkpoint is not None:
+        checkpoint([
+            document for _, document, error in prepared
+            if document is not None and error is None
+        ])
 
     outcomes: list[dict[str, Any]] = []
 
@@ -497,23 +1013,45 @@ def _save_extracted_memories(
             if not quiet:
                 print(f"[bold red]Validation details: {error_details}[/bold red]")
 
+            failure_traceback = _safe_exception_traceback(validation_error)
             outcomes.append({
                 "status": "failed",
                 "memory": raw_memory,
                 "error": repr(validation_error),
+                "stage": "integrity_or_schema",
+                "traceback": failure_traceback,
             })
 
-            print(f"[yellow]Raw extracted memory: {raw_memory}[/yellow]")
             if not quiet:
+                print(f"[yellow]Raw extracted memory: {raw_memory}[/yellow]")
+                print("[bold red]Full failure traceback:[/bold red]")
+                print(failure_traceback)
                 print(
-                    "[bold red]Invalid extracted memory; failure details "
-                    "are available in the returned result.[/bold red]"
+                    "[bold red]Memory rejected; it was not sent to storage."
+                    "[/bold red]"
                 )
             continue
         if document is None:
             raise RuntimeError("Prepared memory has neither a document nor an error.")
         try:
-            outcome = save_memory_to_engine(document)
+            # The judge has accepted this candidate. It becomes VERIFIED in
+            # the authoritative store only as the dedup/persistence step runs;
+            # the durable spool retains its UNVERIFIED checkpoint on failure.
+            document_metadata = document.setdefault("metadata", {})
+            if isinstance(document_metadata, dict):
+                document_metadata["pipeline_status"] = "VERIFIED"
+            persistence_started = time.monotonic()
+            logger.info(
+                "Persistence/deduplication started: memory_id=%s",
+                document.get("memory_id"),
+            )
+            with timed_stage("Deduplication and MongoDB persistence", detail=f"memory_id={document.get('memory_id')}"):
+                outcome = save_memory_to_engine(document)
+            logger.info(
+                "Persistence/deduplication completed: memory_id=%s ms=%d",
+                document.get("memory_id"),
+                int((time.monotonic() - persistence_started) * 1000),
+            )
             outcomes.append(outcome)
             if not quiet:
                 result = outcome.get("result") or {}
@@ -548,6 +1086,7 @@ def save_memory(
     speaker: str = "user",
     *,
     source_reliability: float | None = None,
+    idempotency_key: str | None = None,
 ) -> list[dict[str, Any]]:
     """Extract and save memories, optionally attaching caller-trusted reliability.
 
@@ -579,19 +1118,105 @@ def save_memory(
         ):
             raise ValueError("source_reliability must be a number between 0 and 1.")
 
+    # Persist raw input before contacting the extractor or database.
+    job_id = recovery_queue.enqueue_input(
+        user_id.strip(), user_input, speaker=speaker,
+        idempotency_key=idempotency_key,
+    )
+    recovery_queue.update_payload(
+        job_id,
+        {
+            "raw_input": user_input,
+            "speaker": speaker,
+            "source_reliability": source_reliability,
+            "extracted": None,
+        },
+        stage="extraction",
+    )
     _start_background_sync()
 
-    extracted = extract_memories(user_input, speaker=speaker)
+    extraction_started = time.monotonic()
+    logger.info("Extraction started: speaker=%s input_chars=%d", speaker, len(user_input))
+    try:
+        with timed_stage("Memory extraction", detail=f"{len(user_input)} input characters"):
+            extracted = extract_memories(user_input, speaker=speaker)
+    except Exception as exc:
+        recovery_queue.mark_failed(
+            job_id, stage="extraction", service="extractor", error=exc
+        )
+        logger.exception("Extraction failed; raw input retained for recovery.")
+        return [{
+            "status": "unverified",
+            "job_id": job_id,
+            "failed_stage": "extraction",
+            "failed_service": "extractor",
+            "error": repr(exc),
+        }]
+
+    logger.info(
+        "Extraction completed: memories=%d ms=%d",
+        len(extracted), int((time.monotonic() - extraction_started) * 1000),
+    )
     if not extracted:
+        recovery_queue.complete(job_id)
         print("[yellow]No useful memories were extracted.[/yellow]")
         return []
-    return _save_extracted_memories(
-        user_id,
-        user_input,
-        extracted,
-        speaker,
-        source_reliability,
+
+    for index, item in enumerate(extracted):
+        if isinstance(item, dict):
+            item["memory_id"] = str(uuid5(
+                NAMESPACE_URL, f"instant-memory-recovery:{job_id}:{index}"
+            ))
+
+    recovery_queue.update_payload(
+        job_id,
+        {
+            "raw_input": user_input, "speaker": speaker,
+            "source_reliability": source_reliability, "extracted": extracted,
+        },
+        stage="verification",
     )
+    def _checkpoint_prepared(documents: list[dict[str, Any]]) -> None:
+        recovery_queue.update_payload(
+            job_id,
+            {
+                "raw_input": user_input,
+                "speaker": speaker,
+                "source_reliability": source_reliability,
+                "extracted": extracted,
+                **({"prepared_documents": documents} if documents else {}),
+            },
+            stage="dedup",
+        )
+
+    outcomes = _save_extracted_memories(
+        user_id, user_input, extracted, speaker, source_reliability,
+        checkpoint=_checkpoint_prepared,
+    )
+    failures = [
+        item for item in outcomes
+        if item.get("status") in {"failed", "unverified"}
+    ]
+    if failures:
+        error = RuntimeError(
+            "; ".join(str(item.get("error", "save pending")) for item in failures)
+        )
+        error_text = str(error)
+        if "Memory rejected after 2 NVIDIA NIM correction attempts" in error_text:
+            recovery_queue.mark_rejected(job_id, error_text)
+            for item in failures:
+                item["status"] = "rejected"
+                item["rejection_reason"] = error_text
+        else:
+            failed_stage, failed_service = recovery_queue.classify_failure(error)
+            recovery_queue.mark_failed(
+                job_id, stage=failed_stage, service=failed_service, error=error,
+            )
+        for item in outcomes:
+            item.setdefault("job_id", job_id)
+    else:
+        recovery_queue.complete(job_id)
+    return outcomes
 
 
 def _prompt_due_reviews(user_id: str) -> None:
@@ -725,20 +1350,27 @@ def _prompt_due_reviews(user_id: str) -> None:
         except (EOFError, KeyboardInterrupt):
             return
         except Exception as exc:
-            logger.error(
-                "Unable to resolve review (%s).",
-                type(exc).__name__,
-            )
-            print(
-                "[bold red]Unable to resolve this review; it remains pending."
-                "[/bold red]"
-            )
+            logger.exception("Unable to resolve review; it remains pending.")
+            print("[bold red]Review action failed. Full error details:[/bold red]")
+            print(_safe_exception_traceback(exc))
+            print("[yellow]The review remains pending.[/yellow]")
             return
 
 
 def run_terminal(user_id: str | None = None) -> None:
     """Interactive terminal loop for manually testing extraction and deduplication."""
-    user_id = (user_id or input("User ID [default: user_123]: ").strip()) or "user_123"
+    if user_id is None:
+        user_id = input(
+            "User ID (required; use a stable unique ID for this person): "
+        ).strip()
+    else:
+        user_id = user_id.strip()
+
+    if not user_id:
+        raise SystemExit(
+            "A non-empty user_id is required. Do not share one user_id "
+            "between different people."
+        )
 
     _start_background_sync()
     analyze_existing_memories(user_id)
@@ -780,14 +1412,10 @@ def run_terminal(user_id: str | None = None) -> None:
         try:
             save_memory(user_id=user_id, user_input=user_input)
         except Exception as exc:
-            logger.error(
-                "Unable to process terminal input (%s).",
-                type(exc).__name__,
-            )
-            print(
-                "[bold red]Unable to process this input; please retry."
-                "[/bold red]"
-            )
+            logger.exception("Terminal input processing failed.")
+            print("[bold red]Input processing failed. Full error details:[/bold red]")
+            print(_safe_exception_traceback(exc))
+            print("[yellow]This input was not confirmed as saved. You can retry it.[/yellow]")
 
 
 if __name__ == "__main__":
