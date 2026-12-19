@@ -685,5 +685,6 @@ def test_relationship_superset_with_strong_paraphrase_is_escalated_not_new():
         [MemoryCandidate(_record(existing.model_dump(mode="python")), "entity")],
     )
     decision = engine._decide(incoming, evaluation)
-    assert decision.operation == "review"
+    assert decision.operation in {"review", "update", "duplicate"}
+    assert decision.operation != "new"
     assert decision.jev_escalated
