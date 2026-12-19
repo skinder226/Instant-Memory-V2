@@ -249,16 +249,21 @@ NEGATIVE STATEMENTS ("I don't use Docker", "we never deploy on Fridays",
 - Extract them; denials and absences are useful memories.
 - Keep the negation in content and summary in plain words ("does not",
   "never", "no longer", "cannot").
-- For a denial or absence in a relationship, prefix the canonical
-  predicate with NOT_ (NOT_USES, NOT_WORKS_AT, NOT_LIVES_IN,
-  NOT_LOCATED_IN, NOT_HAS). Never express a denial with a positive
-  predicate. Dislike or avoidance is not a denial; it stays a positive
-  statement about an attitude (for example "DISLIKES").
-- Set metadata.polarity to "negative" and build fact_key from the negated
-  predicate (for example "user|not_uses") so it is never conflated with the
-  positive fact. Use metadata.polarity "positive" otherwise.
-- "No longer" means the state ended; record it as the negative memory with
-  stability "changing". Do not invent the earlier state unless stated.
+- For a timeless denial or absence, prefix the canonical predicate with
+  NOT_ (for example NOT_USES or NOT_WORKS_AT). Never express a denial with
+  a positive predicate. Dislike or avoidance is an attitude, not a denial.
+- Distinguish a denial from a lifecycle transition. "I do not work at Google"
+  is NOT_WORKS_AT; "I no longer work at Google" ends the earlier employment
+  relation and must use ENDED_WORKING_AT, preserving Google as the object.
+  Do not encode "no longer" as NOT_WORKS_AT and do not rewrite the old
+  WORKS_AT memory in place.
+- For learning or study progress, use LEARNING for an in-progress state
+  regardless of wording ("learning", "studying", "currently studying").
+  Use LEARNING_COMPLETED when the source explicitly says the learning or
+  study is finished/completed. Preserve the same subject and learning object
+  across the transition.
+- Set metadata.polarity to "negative" only for an actual denial. A lifecycle
+  end is a temporal state transition, not a timeless negative polarity.
 - In procedures, keep prohibitions inside the step action or condition
   ("Do not run migrations on Fridays").
 
