@@ -2373,7 +2373,6 @@ class DeduplicationEngine:
                 shared_relationships_for_extension
                 and additional_edges_extend_shared_object
                 and existing_claim_coverage >= 0.65
-                and semantic >= 0.70
             )
             if same_claim_with_supported_qualifier:
                 qualifier_superset_requires_jev = True
