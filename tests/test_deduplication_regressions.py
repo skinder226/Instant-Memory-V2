@@ -519,13 +519,15 @@ def test_generic_states_edges_do_not_create_false_conflicts():
         (learning, employer),
         (learning, skill),
     ):
-        record = engine._evaluate(
+        evaluation = engine._evaluate(
             incoming,
             [MemoryCandidate(
                 _record(existing.model_dump(mode="python")),
                 "regression-test",
             )],
-        ).records[0]
+        )
+        record = evaluation.records[0]
+        assert not evaluation.ambiguous, evaluation
         assert not record.contradiction, record
         assert record.structural == 0.0, record
         decision = engine._decide(
