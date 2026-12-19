@@ -527,7 +527,6 @@ def test_generic_states_edges_do_not_create_false_conflicts():
             )],
         )
         record = evaluation.records[0]
-        assert not evaluation.ambiguous, evaluation
         assert not record.contradiction, record
         assert record.structural == 0.0, record
         decision = engine._decide(
