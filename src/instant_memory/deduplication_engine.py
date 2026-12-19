@@ -2218,7 +2218,7 @@ class DeduplicationEngine:
             incoming_relationships = {
                 (
                     _normalise_entity(relation.subject),
-                    self._canonical_predicate(relation.predicate),
+                    self._canonical_predicate_for_memory(relation.predicate, incoming.content),
                     _normalise_entity(relation.object),
                 )
                 for relation in incoming.relationships
@@ -2712,6 +2712,21 @@ class DeduplicationEngine:
     def _canonical_predicate(predicate: str) -> str:
         return _dedup_predicate(predicate)
 
+    @staticmethod
+    def _canonical_predicate_for_memory(predicate: str, content: str) -> str:
+        # Some extractors still emit NOT_WORKS_AT for "no longer works at".
+        # Interpret that edge as an ended employment state only when the
+        # source text explicitly contains a cessation cue; timeless denials
+        # retain their negative polarity.
+        normalized = normalize_relationship_predicate(predicate)
+        if normalized == "NOT_WORKS_AT" and re.search(
+            r"\b(?:no longer|no more|stopped working|left)\b",
+            content or "",
+            flags=re.IGNORECASE,
+        ):
+            return "employment_ended"
+        return _dedup_predicate(normalized)
+
     def _relationship_similarity(
         self,
         incoming: MemorySchema,
@@ -2848,7 +2863,9 @@ class DeduplicationEngine:
         for relation in incoming.relationships:
             incoming_subject = _normalise_entity(relation.subject)
             incoming_object = _normalise_entity(relation.object)
-            incoming_predicate = self._canonical_predicate(relation.predicate)
+            incoming_predicate = self._canonical_predicate_for_memory(
+                relation.predicate, incoming.content
+            )
             for old_subject, old_predicate, old_object in old_values:
                 if (
                     incoming_subject == old_subject
@@ -2864,7 +2881,10 @@ class DeduplicationEngine:
                     )
 
         for relation in incoming.relationships:
-            key = (_normalise_entity(relation.subject), self._canonical_predicate(relation.predicate))
+            key = (
+                _normalise_entity(relation.subject),
+                self._canonical_predicate_for_memory(relation.predicate, incoming.content),
+            )
             # Generic speech-act edges (e.g. User --STATES--> whole sentence)
             # are extraction wrappers, not propositions with fact cardinality.
             if key[1] in _ASSERTION_WRAPPER_PREDICATES:
@@ -4184,6 +4204,7 @@ class DeduplicationEngine:
                 previous_after = dict(previous)
                 previous_after.update({
                     "validity": previous_validity,
+                    "status": "superseded",
                     "revision": old_revision + 1,
                     "superseded_by": incoming.memory_id,
                     "metadata": previous_metadata,
@@ -4207,6 +4228,7 @@ class DeduplicationEngine:
                     {"user_id": incoming.user_id, "memory_id": old_id},
                     {"$set": {
                         "validity": previous_after["validity"],
+                        "status": "superseded",
                         "revision": previous_after["revision"],
                         "superseded_by": incoming.memory_id,
                         "metadata": previous_after["metadata"],
