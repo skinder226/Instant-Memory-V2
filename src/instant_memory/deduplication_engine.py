@@ -2202,15 +2202,15 @@ class DeduplicationEngine:
                 and len(shared_meaningful_terms) / len(other_meaningful_terms) >= 0.9
                 and len(incoming_meaningful_terms - other_meaningful_terms) >= 3
             )
-            semantic = len(incoming_terms & other_terms) / max(1, len(incoming_terms | other_terms))
-            semantic = max(
-                semantic,
+            content_similarity = max(
+                len(incoming_terms & other_terms) / max(1, len(incoming_terms | other_terms)),
                 SequenceMatcher(
                     None,
                     _normalise(incoming.content),
                     _normalise(other.content),
                 ).ratio(),
             )
+            semantic = content_similarity
             relationship_score = self._relationship_similarity(incoming, other.raw)
             semantic = max(semantic, relationship_score)
             incoming_relationships = {
@@ -2337,6 +2337,11 @@ class DeduplicationEngine:
                 ).ratio() >= 0.70
                 and semantic >= 0.70
             )
+            if same_claim_with_supported_qualifier:
+                # One exact edge must not inflate similarity for a larger
+                # multi-claim extraction. Compare the whole proposition text
+                # and send borderline supersets to JEV.
+                semantic = min(semantic, content_similarity)
             if relationship_superset and not same_claim_with_supported_qualifier:
                 structural = 0.0
             temporal_evaluation = self._temporal(incoming, other.raw)
