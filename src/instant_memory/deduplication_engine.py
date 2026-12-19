@@ -3809,8 +3809,6 @@ class DeduplicationEngine:
                 return False, "JEv merge target is not sufficiently related"
             if target_record.temporal_relation in {"later", "historical"}:
                 return False, "JEv cannot merge facts from distinct time periods"
-        if conflict_record is None:
-            return True, ""
         if action in {
             Operation.CREATE.value,
             Operation.COEXIST.value,
@@ -3826,6 +3824,8 @@ class DeduplicationEngine:
                 "JEv cannot create a separate memory while a candidate has "
                 "strong shared proposition evidence; choose a match or review"
             )
+        if conflict_record is None:
+            return True, ""
         if (
             conflict_record.explicit_correction
             and action == Operation.CREATE.value
