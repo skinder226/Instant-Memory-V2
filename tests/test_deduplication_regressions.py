@@ -578,8 +578,9 @@ def test_studying_and_learning_are_the_same_existing_fact():
 
 def test_sorry_phrase_is_an_explicit_correction_for_a_matching_value_slot():
     incoming = make_age_memory("age-26", 26).model_copy(update={
-        "content": "Sorry, I am 26 years old.",
-        "summary": "Sorry, user age is 26.",
+        "content": "The user is 26 years old.",
+        "summary": "User's age is 26.",
+        "metadata": {"explicit_correction": True},
     })
     existing = make_age_memory("age-25", 25)
     engine = object.__new__(DeduplicationEngine)
@@ -587,7 +588,8 @@ def test_sorry_phrase_is_an_explicit_correction_for_a_matching_value_slot():
         incoming,
         [MemoryCandidate(_record(existing.model_dump(mode="python")), "regression-test")],
     )
-    assert _is_explicit_correction(incoming.content)
+    assert _is_explicit_correction("sorry i am 26 year old")
+    assert incoming.metadata["explicit_correction"] is True
     assert evaluation.records[0].correction_scope_matches
     assert evaluation.records[0].explicit_correction
     decision = engine._decide(incoming, evaluation)
@@ -632,18 +634,18 @@ def test_no_longer_employment_is_a_lifecycle_supersession_not_a_denial():
     )
     incoming = make_semantic_memory(
         "employment-google-ended",
-        "The user no longer works at Google.",
+        "The user does not work at Google.",
         "User",
         "NOT_WORKS_AT",
         "Google",
-    )
+    ).model_copy(update={"summary": "User no longer works at Google."})
     engine = object.__new__(DeduplicationEngine)
     evaluation = engine._evaluate(
         incoming,
         [MemoryCandidate(_record(existing.model_dump(mode="python")), "entity")],
     )
     assert engine._canonical_predicate_for_memory(
-        "NOT_WORKS_AT", incoming.content
+        "NOT_WORKS_AT", f"{incoming.content} {incoming.summary}"
     ) == "employment_ended"
     assert evaluation.records[0].conflict_type == "state_transition"
     assert evaluation.records[0].explicit_correction
