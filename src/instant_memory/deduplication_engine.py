@@ -707,7 +707,7 @@ def _meaningful_content_tokens(text: str) -> set[str]:
 
 def _is_explicit_correction(text: str) -> bool:
     return bool(re.search(
-        r"\b(?:actually|correction|i meant|i was wrong|that was wrong|"
+        r"\b(?:sorry|actually|correction|i meant|i was wrong|i was mistaken|that was wrong|"
         r"to correct that|instead|not .{1,80} but)\b",
         text,
         flags=re.IGNORECASE,
@@ -784,6 +784,16 @@ def normalize_relationship_predicate(predicate: str) -> str:
         "lives_in": "LIVES_IN",
         "has_age": "HAS_AGE",
         "located_at": "LOCATED_IN",
+        "is_studying": "LEARNING",
+        "studying": "LEARNING",
+        "currently_studying": "LEARNING",
+        "currently_learning": "LEARNING",
+        "finished_learning": "LEARNING_COMPLETED",
+        "completed_learning": "LEARNING_COMPLETED",
+        "finished_studying": "LEARNING_COMPLETED",
+        "completed_studying": "LEARNING_COMPLETED",
+        "no_longer_works_at": "ENDED_WORKING_AT",
+        "ended_working_at": "ENDED_WORKING_AT",
         # Legacy negation spellings are normalized to the open NOT_ form.
         "does_not_use": "NOT_USES",
         "does_not_like": "NOT_LIKES",
@@ -809,7 +819,11 @@ def _normalise_entity(value: str) -> str:
 
 def _dedup_predicate(predicate: str) -> str:
     value = normalize_relationship_predicate(predicate)
-    if value in {"WORKS_AT", "MEMBER_OF"}:
+    if value == "WORKS_AT":
+        return "employment_current"
+    if value == "ENDED_WORKING_AT":
+        return "employment_ended"
+    if value == "MEMBER_OF":
         return "employment"
     return value
 
@@ -2493,6 +2507,7 @@ class DeduplicationEngine:
                 and (
                     _is_explicit_correction(incoming.content)
                     or incoming.metadata.get("explicit_correction") is True
+                    or contradiction.conflict_type == "state_transition"
                     or re.search(
                         r"\b(?:my|the user's|user's)?\s*"
                         r"(?:name|birthday|birth date|pronouns|title|role|"
@@ -2805,6 +2820,31 @@ class DeduplicationEngine:
             )
             for r in existing.get("relationships", [])
         }
+        # Lifecycle transitions compare the same actor and object across
+        # different state predicates. They are supersessions, not unrelated
+        # propositions and not in-place edits.
+        lifecycle_pairs = {
+            frozenset({"LEARNING", "LEARNING_COMPLETED"}),
+            frozenset({"employment_current", "employment_ended"}),
+        }
+        for relation in incoming.relationships:
+            incoming_subject = _normalise_entity(relation.subject)
+            incoming_object = _normalise_entity(relation.object)
+            incoming_predicate = self._canonical_predicate(relation.predicate)
+            for old_subject, old_predicate, old_object in old_values:
+                if (
+                    incoming_subject == old_subject
+                    and incoming_object == old_object
+                    and frozenset({incoming_predicate, old_predicate}) in lifecycle_pairs
+                    and incoming_predicate != old_predicate
+                ):
+                    return ContradictionResult(
+                        True,
+                        True,
+                        "incoming relationship advances the same fact to a later lifecycle state",
+                        "state_transition",
+                    )
+
         for relation in incoming.relationships:
             key = (_normalise_entity(relation.subject), self._canonical_predicate(relation.predicate))
             # Generic speech-act edges (e.g. User --STATES--> whole sentence)
