@@ -4,6 +4,7 @@ from instant_memory.deduplication_engine import (
     _record,
     _opposite_predicate,
     normalize_relationship_predicate,
+    _metadata_fact_key,
 )
 from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
 from instant_memory.identity_resolution import assign_typed_identity
@@ -482,3 +483,60 @@ def test_explicit_name_value_statement_is_scoped_to_matching_candidate():
     record = engine._evaluate(incoming, [candidate]).records[0]
     assert record.correction_scope_matches
     assert record.explicit_correction
+
+def test_generic_user_states_fact_key_is_not_a_fact_identity():
+    assert _metadata_fact_key({"fact_key": "user states"}) == ""
+    assert _metadata_fact_key({"fact_key": "user|states"}) == ""
+    assert _metadata_fact_key({"fact_key": "user|has_age"}) == "user has age"
+
+
+def test_generic_states_edges_do_not_create_false_conflicts():
+    def statement(memory_id: str, sentence: str) -> MemorySchema:
+        memory = make_semantic_memory(
+            memory_id,
+            sentence,
+            "User",
+            "STATES",
+            sentence,
+        )
+        return memory.model_copy(update={
+            "category": "Conversation Statement",
+            "metadata": {"fact_key": "user states"},
+        })
+
+    age = statement("states-age", "I am 24 years old.")
+    employer = statement("states-employer", "I work at Google.")
+    skill = statement(
+        "states-skill",
+        "I use Python for backend development.",
+    )
+    learning = statement("states-learning", "I am learning FastAPI.")
+
+    engine = object.__new__(DeduplicationEngine)
+    for incoming, existing in (
+        (employer, age),
+        (skill, age),
+        (learning, employer),
+        (learning, skill),
+    ):
+        record = engine._evaluate(
+            incoming,
+            [MemoryCandidate(
+                _record(existing.model_dump(mode="python")),
+                "regression-test",
+            )],
+        ).records[0]
+        assert not record.contradiction, record
+        assert record.structural == 0.0, record
+        decision = engine._decide(
+            incoming,
+            engine._evaluate(
+                incoming,
+                [MemoryCandidate(
+                    _record(existing.model_dump(mode="python")),
+                    "regression-test",
+                )],
+            ),
+        )
+        assert decision.operation == "new", repr(decision)
+\n
