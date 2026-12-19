@@ -552,6 +552,30 @@ def test_learning_synonym_predicates_share_one_canonical_fact():
     assert _dedup_predicate("STUDYING") == _dedup_predicate("LEARNING")
 
 
+def test_studying_and_learning_are_the_same_existing_fact():
+    existing = make_semantic_memory(
+        "studying-fastapi",
+        "The user is studying FastAPI.",
+        "User",
+        "IS_STUDYING",
+        "FastAPI",
+    )
+    incoming = make_semantic_memory(
+        "learning-fastapi",
+        "The user is currently learning FastAPI.",
+        "User",
+        "LEARNING",
+        "FastAPI",
+    )
+    engine = object.__new__(DeduplicationEngine)
+    evaluation = engine._evaluate(
+        incoming,
+        [MemoryCandidate(_record(existing.model_dump(mode="python")), "entity")],
+    )
+    assert evaluation.records[0].identity == 1.0
+    assert engine._decide(incoming, evaluation).operation == "duplicate"
+
+
 def test_sorry_phrase_is_an_explicit_correction_for_a_matching_value_slot():
     incoming = make_age_memory("age-26", 26).model_copy(update={
         "content": "Sorry, I am 26 years old.",
@@ -653,5 +677,5 @@ def test_relationship_superset_with_strong_paraphrase_is_escalated_not_new():
         [MemoryCandidate(_record(existing.model_dump(mode="python")), "entity")],
     )
     decision = engine._decide(incoming, evaluation)
-    assert decision.operation in {"review", "update", "duplicate"}
-    assert decision.operation != "new"
+    assert decision.operation == "review"
+    assert decision.jev_escalated
