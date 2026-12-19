@@ -5,6 +5,8 @@ from instant_memory.deduplication_engine import (
     _opposite_predicate,
     normalize_relationship_predicate,
     _metadata_fact_key,
+    _dedup_predicate,
+    _is_explicit_correction,
 )
 from instant_memory.memory_integrity_engine import MemoryIntegrityEngine
 from instant_memory.identity_resolution import assign_typed_identity
@@ -541,3 +543,115 @@ def test_generic_states_edges_do_not_create_false_conflicts():
         )
         assert decision.operation == "new", repr(decision)
 
+
+
+def test_learning_synonym_predicates_share_one_canonical_fact():
+    assert normalize_relationship_predicate("IS_STUDYING") == "LEARNING"
+    assert normalize_relationship_predicate("currently studying") == "LEARNING"
+    assert normalize_relationship_predicate("FINISHED_LEARNING") == "LEARNING_COMPLETED"
+    assert _dedup_predicate("STUDYING") == _dedup_predicate("LEARNING")
+
+
+def test_sorry_phrase_is_an_explicit_correction_for_a_matching_value_slot():
+    incoming = make_age_memory("age-26", 26).model_copy(update={
+        "content": "Sorry, I am 26 years old.",
+        "summary": "Sorry, user age is 26.",
+    })
+    existing = make_age_memory("age-25", 25)
+    engine = object.__new__(DeduplicationEngine)
+    evaluation = engine._evaluate(
+        incoming,
+        [MemoryCandidate(_record(existing.model_dump(mode="python")), "regression-test")],
+    )
+    assert _is_explicit_correction(incoming.content)
+    assert evaluation.records[0].correction_scope_matches
+    assert evaluation.records[0].explicit_correction
+    assert engine._decide(incoming, evaluation).operation == "supersede"
+
+
+def test_learning_completion_supersedes_in_progress_learning_memory():
+    existing = make_semantic_memory(
+        "learning-fastapi",
+        "The user is learning FastAPI.",
+        "User",
+        "LEARNING",
+        "FastAPI",
+    )
+    incoming = make_semantic_memory(
+        "learning-fastapi-completed",
+        "The user has finished learning FastAPI.",
+        "User",
+        "FINISHED_LEARNING",
+        "FastAPI",
+    )
+    engine = object.__new__(DeduplicationEngine)
+    evaluation = engine._evaluate(
+        incoming,
+        [MemoryCandidate(_record(existing.model_dump(mode="python")), "entity")],
+    )
+    assert evaluation.records[0].conflict_type == "state_transition"
+    assert evaluation.records[0].explicit_correction
+    assert engine._decide(incoming, evaluation).operation == "supersede"
+
+
+def test_no_longer_employment_is_a_lifecycle_supersession_not_a_denial():
+    existing = make_semantic_memory(
+        "employment-google",
+        "The user works at Google.",
+        "User",
+        "WORKS_AT",
+        "Google",
+    )
+    incoming = make_semantic_memory(
+        "employment-google-ended",
+        "The user no longer works at Google.",
+        "User",
+        "NOT_WORKS_AT",
+        "Google",
+    )
+    engine = object.__new__(DeduplicationEngine)
+    evaluation = engine._evaluate(
+        incoming,
+        [MemoryCandidate(_record(existing.model_dump(mode="python")), "entity")],
+    )
+    assert engine._canonical_predicate_for_memory(
+        "NOT_WORKS_AT", incoming.content
+    ) == "employment_ended"
+    assert evaluation.records[0].conflict_type == "state_transition"
+    assert evaluation.records[0].explicit_correction
+    assert engine._decide(incoming, evaluation).operation == "supersede"
+
+
+def test_relationship_superset_with_strong_paraphrase_is_escalated_not_new():
+    existing = make_semantic_memory(
+        "python-backend-use",
+        "The user uses Python for backend development.",
+        "User",
+        "USES",
+        "Python",
+    )
+    incoming = make_semantic_memory(
+        "python-backend-use-reworded",
+        "Python is the language the user uses for backend development.",
+        "User",
+        "USES",
+        "Python",
+    ).model_copy(update={
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "Python"},
+            {"subject": "Python", "predicate": "USED_FOR", "object": "Backend Development"},
+        ],
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "ProgrammingLanguage"},
+            {"name": "Backend Development", "type": "Concept"},
+        ],
+    })
+    engine = object.__new__(DeduplicationEngine)
+    evaluation = engine._evaluate(
+        incoming,
+        [MemoryCandidate(_record(existing.model_dump(mode="python")), "entity")],
+    )
+    decision = engine._decide(incoming, evaluation)
+    assert decision.operation in {"review", "update", "duplicate"}
+    assert decision.operation != "new"
