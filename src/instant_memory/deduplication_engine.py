@@ -2476,10 +2476,6 @@ class DeduplicationEngine:
                 )
                 or same_relationship_fact
                 or relationship_identity_match
-                or (
-                    same_claim_with_supported_qualifier
-                    and not periods_differ
-                )
                 or incoming_period_is_contained
                 or (
                     employment_identity_match
@@ -2664,7 +2660,10 @@ class DeduplicationEngine:
                         True,
                         "compatible type-specific detail change",
                     )
-            elif typed_relation == "conflict":
+            elif (
+                typed_relation == "conflict"
+                and contradiction.conflict_type != "state_transition"
+            ):
                 identity = 0.0
                 semantic = max(semantic, 0.85)
                 structural = 1.0
@@ -2971,6 +2970,10 @@ class DeduplicationEngine:
             ),
             None,
         )
+        state_transition = next(
+            (r for r in records if r.conflict_type == "state_transition"),
+            None,
+        )
         typed_conflict = next(
             (r for r in records if r.type_relation == "conflict"),
             None,
@@ -2999,6 +3002,14 @@ class DeduplicationEngine:
         if exact:
             action, confidence, explanation = Operation.NO_OP, 1.0, "incoming fingerprint is already represented"
             target = exact.candidate_id
+        elif state_transition:
+            action = Operation.SUPERSEDE
+            confidence = max(0.90, min(0.99, incoming.confidence))
+            explanation = (
+                "the incoming fact advances the same subject and object to a "
+                "later lifecycle state; preserve the prior state as history"
+            )
+            target = state_transition.candidate_id
         elif typed_conflict:
             target = typed_conflict.candidate_id
             if typed_conflict.explicit_correction:
