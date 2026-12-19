@@ -3811,6 +3811,21 @@ class DeduplicationEngine:
                 return False, "JEv cannot merge facts from distinct time periods"
         if conflict_record is None:
             return True, ""
+        if action in {
+            Operation.CREATE.value,
+            Operation.COEXIST.value,
+            Operation.KEEP_BOTH.value,
+        } and any(
+            record.memory_type_match
+            and not record.contradiction
+            and record.structural > 0
+            and record.semantic >= 0.65
+            for record in decision.evidence
+        ):
+            return False, (
+                "JEv cannot create a separate memory while a candidate has "
+                "strong shared proposition evidence; choose a match or review"
+            )
         if (
             conflict_record.explicit_correction
             and action == Operation.CREATE.value
