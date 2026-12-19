@@ -2217,7 +2217,7 @@ class DeduplicationEngine:
                 (
                     _normalise_entity(relation.subject),
                     self._canonical_predicate_for_memory(
-                        relation.predicate, f"{incoming.content} {incoming.summary}"
+                        relation.predicate, f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
                     ),
                     _normalise_entity(relation.object),
                 )
@@ -2526,7 +2526,10 @@ class DeduplicationEngine:
                 or (
                     correction_scope_matches
                     and (
-                        _is_explicit_correction(incoming.content)
+                        _is_explicit_correction(
+                            f"{incoming.content} {incoming.summary} "
+                            f"{incoming.source.evidence or ''}"
+                        )
                         or incoming.metadata.get("explicit_correction") is True
                         or re.search(
                             r"\b(?:my|the user's|user's)?\s*"
@@ -2798,12 +2801,12 @@ class DeduplicationEngine:
         new_period = _period(incoming_timespan, reference_date=incoming_reference)
         if new_period is None:
             inferred = _explicit_timespan(
-                f"{incoming.content} {incoming.summary}"
+                f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
             )
             if inferred:
                 new_period = _period(inferred, reference_date=incoming_reference)
         if new_period is None and _is_current_assertion(
-            f"{incoming.content} {incoming.summary}"
+            f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
         ):
             new_period = (
                 incoming_reference or utc_now().date(),
@@ -2876,7 +2879,7 @@ class DeduplicationEngine:
             incoming_subject = _normalise_entity(relation.subject)
             incoming_object = _normalise_entity(relation.object)
             incoming_predicate = self._canonical_predicate_for_memory(
-                relation.predicate, f"{incoming.content} {incoming.summary}"
+                relation.predicate, f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
             )
             for old_subject, old_predicate, old_object in old_values:
                 if (
@@ -2895,7 +2898,7 @@ class DeduplicationEngine:
             key = (
                 _normalise_entity(relation.subject),
                 self._canonical_predicate_for_memory(
-                        relation.predicate, f"{incoming.content} {incoming.summary}"
+                        relation.predicate, f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
                     ),
             )
             # Generic speech-act edges (e.g. User --STATES--> whole sentence)
