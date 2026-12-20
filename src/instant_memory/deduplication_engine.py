@@ -830,7 +830,7 @@ def _normalise_relationship_object(predicate: str, value: str) -> str:
     normalized_value = _normalise(value)
     if normalized_predicate == "HAS_AGE":
         match = re.fullmatch(
-            r"(\\d+(?:\\.\\d+)?)\\s*(?:(?:years?|yrs?)(?:\\s+old)?|y/o)?",
+            r"(\d+(?:\.\d+)?)\s*(?:(?:years?|yrs?)(?:\s+old)?|y/o)?",
             normalized_value,
         )
         if match:
