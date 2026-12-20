@@ -2252,7 +2252,13 @@ class DeduplicationEngine:
                     self._canonical_predicate_for_memory(
                         relation.predicate, f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
                     ),
-                    _normalise_entity(relation.object),
+                    _normalise_relationship_object(
+                        self._canonical_predicate_for_memory(
+                            relation.predicate,
+                            f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}",
+                        ),
+                        relation.object,
+                    ),
                 )
                 for relation in incoming.relationships
             }
@@ -2570,7 +2576,10 @@ class DeduplicationEngine:
                 (
                     _normalise_entity(str(relation.get("subject", ""))),
                     self._canonical_predicate(str(relation.get("predicate", ""))),
-                    _normalise_entity(str(relation.get("object", ""))),
+                    _normalise_relationship_object(
+                        self._canonical_predicate(str(relation.get("predicate", ""))),
+                        str(relation.get("object", "")),
+                    ),
                 )
                 for relation in other.raw.get("relationships", [])
                 if isinstance(relation, Mapping)
@@ -2866,7 +2875,9 @@ class DeduplicationEngine:
             (
                 _normalise_entity(r.subject),
                 self._canonical_predicate(r.predicate),
-                _normalise_entity(r.object),
+                _normalise_relationship_object(
+                    self._canonical_predicate(r.predicate), r.object
+                ),
             )
             for r in incoming.relationships
         }
@@ -3004,7 +3015,10 @@ class DeduplicationEngine:
             (
                 _normalise_entity(r.get("subject", "")),
                 self._canonical_predicate(r.get("predicate", "")),
-                _normalise_entity(r.get("object", "")),
+                _normalise_relationship_object(
+                    self._canonical_predicate(r.get("predicate", "")),
+                    r.get("object", ""),
+                ),
             )
             for r in existing.get("relationships", [])
         }
@@ -3017,9 +3031,11 @@ class DeduplicationEngine:
         }
         for relation in incoming.relationships:
             incoming_subject = _normalise_entity(relation.subject)
-            incoming_object = _normalise_relationship_object(incoming_predicate, relation.object)
             incoming_predicate = self._canonical_predicate_for_memory(
                 relation.predicate, f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
+            )
+            incoming_object = _normalise_relationship_object(
+                incoming_predicate, relation.object
             )
             for old_subject, old_predicate, old_object in old_values:
                 if (
@@ -3061,7 +3077,7 @@ class DeduplicationEngine:
                 value for value in old_values
                 if value[:2] == key
             ]
-            incoming_object = _normalise_entity(relation.object)
+            incoming_object = _normalise_relationship_object(key[1], relation.object)
 
             inverse_predicate = _opposite_predicate(key[1])
             if inverse_predicate:
