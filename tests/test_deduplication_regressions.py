@@ -121,6 +121,31 @@ def test_different_ages_are_not_duplicates():
     assert decision.operation not in {"duplicate", "no_op"}
 
 
+def test_age_numeric_and_natural_language_objects_are_the_same_fact():
+    incoming = make_age_memory("age-26-numeric", 26)
+    existing = make_age_memory("age-26-natural", 26).model_copy(update={
+        "relationships": [{
+            "subject": "User",
+            "predicate": "HAS_AGE",
+            "object": "26 years old",
+        }],
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "26 years old", "type": "Age"},
+        ],
+    })
+    engine = object.__new__(DeduplicationEngine)
+    evaluation = engine._evaluate(
+        incoming,
+        [MemoryCandidate(_record(existing.model_dump(mode="python")), "regression-test")],
+    )
+    decision = engine._decide(incoming, evaluation)
+    assert evaluation.records[0].contradiction is False
+    assert evaluation.records[0].identity == 1.0
+    assert decision.operation == "duplicate"
+    assert decision.target_memory_id == existing.memory_id
+
+
 def make_semantic_memory(memory_id: str, content: str, subject: str, predicate: str, object_: str) -> MemorySchema:
     return MemorySchema.model_validate({
         "memory_id": memory_id,
