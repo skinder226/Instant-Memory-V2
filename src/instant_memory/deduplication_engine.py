@@ -2897,15 +2897,29 @@ class DeduplicationEngine:
             else old_timestamp if isinstance(old_timestamp, date) else None
         )
         incoming_timespan = incoming.timespan.model_dump()
+        incoming_temporal_text = (
+            f"{incoming.content} {incoming.summary} "
+            f"{incoming.source.evidence or ''}"
+        )
+        incoming_tracks_employment_period = any(
+            self._canonical_predicate_for_memory(
+                relation.predicate, incoming_temporal_text
+            ) == "employment"
+            for relation in incoming.relationships
+        )
         new_period = _period(incoming_timespan, reference_date=incoming_reference)
         if new_period is None:
-            inferred = _explicit_timespan(
-                f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
-            )
+            inferred = _explicit_timespan(incoming_temporal_text)
             if inferred:
                 new_period = _period(inferred, reference_date=incoming_reference)
-        if new_period is None and _is_current_assertion(
-            f"{incoming.content} {incoming.summary} {incoming.source.evidence or ''}"
+        # "Currently" is often ordinary aspect language ("currently learning"),
+        # not a date boundary. Infer an open-ended validity period from that
+        # cue only for employment facts, where current-vs-historical tenure is
+        # explicitly part of lifecycle comparison.
+        if (
+            new_period is None
+            and incoming_tracks_employment_period
+            and _is_current_assertion(incoming_temporal_text)
         ):
             new_period = (
                 incoming_reference or utc_now().date(),
@@ -2913,15 +2927,26 @@ class DeduplicationEngine:
             )
 
         old_timespan = existing.get("timespan") or {}
+        old_temporal_text = (
+            f"{existing.get('content', '')} {existing.get('summary', '')}"
+        )
+        old_relationships = existing.get("relationships") or []
+        existing_tracks_employment_period = any(
+            isinstance(relation, Mapping)
+            and self._canonical_predicate_for_memory(
+                str(relation.get("predicate", "")), old_temporal_text
+            ) == "employment"
+            for relation in old_relationships
+        )
         old_period = _period(old_timespan, reference_date=old_reference)
         if old_period is None:
-            inferred = _explicit_timespan(
-                f"{existing.get('content', '')} {existing.get('summary', '')}"
-            )
+            inferred = _explicit_timespan(old_temporal_text)
             if inferred:
                 old_period = _period(inferred, reference_date=old_reference)
-        if old_period is None and _is_current_assertion(
-            f"{existing.get('content', '')} {existing.get('summary', '')}"
+        if (
+            old_period is None
+            and existing_tracks_employment_period
+            and _is_current_assertion(old_temporal_text)
         ):
             old_period = (
                 old_reference or utc_now().date(),
