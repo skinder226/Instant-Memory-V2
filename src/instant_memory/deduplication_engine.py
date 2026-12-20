@@ -2757,15 +2757,19 @@ class DeduplicationEngine:
                 mergeable_periods = False
             if (
                 type_match
+                and typed_relation in {"generic", "duplicate"}
+                and not periods_are_distinct
+                and not temporal_information_mismatches
+                and not mergeable_periods
                 and (
                     same_relationship_fact
                     or relationship_identity_match
                 )
                 and not contradiction.detected
             ):
-                # Canonically identical propositions, including a redundant
-                # alternate edge over the same single-valued endpoints, remain
-                # duplicates even when type-detail comparison sees extra edges.
+                # Restore identity only for a genuinely duplicate proposition.
+                # Do not override typed updates, period coexistence, period
+                # merges, or the unknown-vs-known time-scope safeguard.
                 identity = 1.0
             if typed_relation != "generic":
                 reasons.append(f"type-specific comparison: {typed_relation}")
@@ -4384,7 +4388,9 @@ class DeduplicationEngine:
                 previous_after = dict(previous)
                 previous_after.update({
                     "validity": previous_validity,
-                    "status": "superseded",
+                    # Keep historical memories queryable; validity.is_current
+                    # determines whether this is the current value.
+                    "status": "active",
                     "revision": old_revision + 1,
                     "superseded_by": incoming.memory_id,
                     "metadata": previous_metadata,
@@ -4449,6 +4455,7 @@ class DeduplicationEngine:
                 "action": decision.operation,
                 "memory_id": incoming.memory_id,
                 "superseded_memory_ids": superseded_ids,
+                "superseded_memory_id": superseded_ids[0] if superseded_ids else None,
                 "decision_id": decision.decision_id,
             }
         if decision.operation == Operation.REJECT_CANDIDATE.value and originals:
