@@ -2665,6 +2665,20 @@ class DeduplicationEngine:
             if relationship_identity_match and not contradiction.detected:
                 typed_relation = "duplicate"
 
+            # Canonical predicate aliases (IS_STUDYING/STUDYING -> LEARNING)
+            # represent the same proposition. Keep that identity when the
+            # source predicates differ, but do not override typed updates when
+            # the relationship predicate itself is unchanged (for example,
+            # an assertion_status change on the same semantic fact).
+            if (
+                predicate_synonym_equivalence
+                and not contradiction.detected
+                and not periods_are_distinct
+                and not temporal_information_mismatches
+                and not mergeable_periods
+            ):
+                typed_relation = "duplicate"
+
             # Semantic similarity is candidate-generation evidence, not proof
             # that two claims are the same proposition. When both memories
             # have explicit relationships but share no subject/predicate slot,
