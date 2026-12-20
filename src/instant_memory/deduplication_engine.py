@@ -4414,7 +4414,7 @@ class DeduplicationEngine:
                     {"user_id": incoming.user_id, "memory_id": old_id},
                     {"$set": {
                         "validity": previous_after["validity"],
-                        "status": "superseded",
+                        "status": "active",
                         "revision": previous_after["revision"],
                         "superseded_by": incoming.memory_id,
                         "metadata": previous_after["metadata"],
