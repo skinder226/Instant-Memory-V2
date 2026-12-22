@@ -154,9 +154,14 @@ def _correct_extracted_memory(
             "system. The original user input is the only source of truth. Fix "
             "only the specific unsupported or contradicted claims identified in "
             "the verifier feedback. Do not add facts, infer missing details, or "
-            "change unrelated fields. Preserve the memory type and all supported "
-            "details. Return exactly one complete memory JSON object and no "
-            "markdown or explanation.",
+            "change unrelated fields. Preserve the exact memory_type and every "
+            "relationship not explicitly rejected by JEV. Never remove all "
+            "relationships merely to avoid a verifier rejection. If a rejected "
+            "relationship is directly entailed by the original wording, preserve "
+            "its meaning and express it more precisely; otherwise replace only "
+            "that rejected relationship with a source-supported alternative. "
+            "Return a complete JSON object with entities and relationships "
+            "consistent with each other, and no markdown or explanation.",
         ),
         (
             "human",
@@ -206,6 +211,7 @@ def _validate_memory_with_corrections(
 ):
     """Validate once, correct at most twice, and re-run JEV after each correction."""
     candidate = deepcopy(memory)
+    correction_output_feedback: list[dict[str, Any]] = []
     for correction_attempt in range(3):
         candidate = assign_typed_identity(candidate, user_id=user_id)
         integrity_result = _integrity_engine.process(
@@ -290,7 +296,7 @@ def _validate_memory_with_corrections(
         candidate = _correct_extracted_memory(
             original_input=original_input,
             rejected_memory=rejected_memory,
-            verifier_feedback=unsupported,
+            verifier_feedback=[*unsupported, *correction_output_feedback],
             correction_attempt=correction_attempt + 1,
         )
         corrected_for_log = candidate.get("relationships")
@@ -331,6 +337,15 @@ def _validate_memory_with_corrections(
             # A malformed correction is not a new candidate. Re-run validation
             # against the last integrity snapshot and spend the remaining
             # correction attempt rather than immediately losing the memory.
+            correction_output_feedback.append({
+                "code": "invalid_correction_output",
+                "message": (
+                    "The previous correction " + invalid_correction_reason
+                    + ". Return a complete corrected memory while preserving "
+                    "all JEV-approved relationships and the original memory type."
+                ),
+                "path": "relationships",
+            })
             candidate = rejected_memory
             continue
 
