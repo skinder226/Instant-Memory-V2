@@ -539,6 +539,14 @@ class JevClient:
                     "categorical verdict."
                 ),
                 "speaker": speaker,
+                "speaker_resolution": (
+                    "Resolve first-person references in source_evidence to the "
+                    "speaker's canonical entity: user -> User, assistant -> "
+                    "Assistant, system -> System. Resolve second-person references "
+                    "only when the source explicitly addresses that speaker. "
+                    "This is an attribution rule, not permission to infer other "
+                    "relationships."
+                ),
                 "memory_type": memory_type,
                 "source_evidence": evidence,
                 "claims": claims,
