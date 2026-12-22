@@ -123,17 +123,18 @@ def test_different_ages_are_not_duplicates():
 
 def test_age_numeric_and_natural_language_objects_are_the_same_fact():
     incoming = make_age_memory("age-26-numeric", 26)
-    existing = make_age_memory("age-26-natural", 26).model_copy(update={
-        "relationships": [{
-            "subject": "User",
-            "predicate": "HAS_AGE",
-            "object": "26 years old",
-        }],
-        "entities": [
-            {"name": "User", "type": "Person"},
-            {"name": "26 years old", "type": "Age"},
-        ],
-    })
+    existing_data = make_age_memory("age-26-natural", 26).model_dump(mode="python")
+    existing_data["relationships"] = [{
+        "subject": "User",
+        "predicate": "HAS_AGE",
+        "object": "26 years old",
+    }]
+    existing_data["entities"] = [
+        {"name": "User", "type": "Person"},
+        {"name": "26 years old", "type": "Age"},
+    ]
+    # Re-validate the modified data so Pydantic constructs nested schema models.
+    existing = MemorySchema.model_validate(existing_data)
     engine = object.__new__(DeduplicationEngine)
     evaluation = engine._evaluate(
         incoming,
