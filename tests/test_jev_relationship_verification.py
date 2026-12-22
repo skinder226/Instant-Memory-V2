@@ -121,6 +121,7 @@ def test_jev_is_instructed_to_check_relationships_as_a_consistent_set(monkeypatc
     task = captured["payload"]["state"]["task"]
     assert "complete relationship set" in task
     assert "explicit correction" in task
+    assert captured["payload"]["state"]["speaker_resolution"].find("user -> User") >= 0
     assert "replaces or excludes" in task
     assert [item["verdict"] for item in result] == [
         "supported", "contradicted"
@@ -611,7 +612,7 @@ def test_correction_cannot_bypass_jev_by_dropping_rejected_relationship(monkeypa
     monkeypatch.setattr(save_mem, "assign_typed_identity", lambda value, user_id: value)
     monkeypatch.setattr(save_mem.Extractor, "invoke", fake_invoke)
 
-    with pytest.raises(ValueError, match="removed every relationship"):
+    with pytest.raises(ValueError, match="after 2 NVIDIA NIM correction attempts"):
         save_mem._validate_memory_with_corrections(
             memory,
             user_id="test-user",
@@ -619,7 +620,9 @@ def test_correction_cannot_bypass_jev_by_dropping_rejected_relationship(monkeypa
             original_input="I like Python.",
         )
 
-    assert calls == {"verify": 1, "correct": 1}
+    # Invalid model output consumes one correction attempt but does not
+    # terminate the pipeline before the configured retry budget is used.
+    assert calls == {"verify": 3, "correct": 2}
 
 
 def test_correction_may_change_relationship_count_but_preserves_jev_approved_edges(monkeypatch):
