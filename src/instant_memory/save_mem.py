@@ -309,16 +309,30 @@ def _validate_memory_with_corrections(
             ],
         )
         corrected_relationships = candidate.get("relationships")
-        if (
-            candidate.get("memory_type") != rejected_memory.get("memory_type")
-            or not isinstance(previous_relationships, list)
-            or not isinstance(corrected_relationships, list)
-            or (previous_relationships and not corrected_relationships)
-        ):
-            raise ValueError(
-                "NVIDIA NIM correction changed the memory type or removed every "
-                "relationship; the corrected extraction was rejected without saving."
+        invalid_correction_reason = None
+        if candidate.get("memory_type") != rejected_memory.get("memory_type"):
+            invalid_correction_reason = "changed the memory type"
+        elif not isinstance(previous_relationships, list):
+            invalid_correction_reason = "the rejected extraction had no valid relationship list"
+        elif not isinstance(corrected_relationships, list):
+            invalid_correction_reason = "did not return a relationship list"
+        elif previous_relationships and not corrected_relationships:
+            invalid_correction_reason = "removed every relationship"
+
+        if invalid_correction_reason:
+            logger.warning(
+                "NVIDIA NIM correction output rejected; retrying within correction budget: "
+                "attempt=%s reason=%s original_relationship_count=%s corrected_relationship_count=%s",
+                correction_attempt + 1,
+                invalid_correction_reason,
+                len(previous_relationships) if isinstance(previous_relationships, list) else None,
+                len(corrected_relationships) if isinstance(corrected_relationships, list) else None,
             )
+            # A malformed correction is not a new candidate. Re-run validation
+            # against the last integrity snapshot and spend the remaining
+            # correction attempt rather than immediately losing the memory.
+            candidate = rejected_memory
+            continue
 
         def relationship_key(item: Any) -> tuple[str, str, str]:
             if not isinstance(item, dict):
