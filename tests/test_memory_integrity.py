@@ -996,3 +996,47 @@ def test_inverse_name_relationship_order_does_not_change_canonical_direction():
         repair["rule"] == "normalize_inverse_relationship"
         for repair in repairs
     )
+
+
+def test_jev_cannot_approve_relationships_with_hallucinated_endpoints():
+    evidence = "I am currently 26."
+    memory = {
+        "memory_type": "personal",
+        "content": "The user's age is 26 years old.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "May", "type": "Person"},
+            {"name": "26", "type": "Age"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "HAS_AGE", "object": "May"},
+            {"subject": "May", "predicate": "HAS_AGE", "object": "26"},
+        ],
+        "metadata": {},
+    }
+
+    def verifier(source, speaker, memory_type, relationships):
+        return [
+            {
+                "index": index,
+                "verdict": "supported",
+                "reason": "simulated over-permissive verifier",
+                "evidence": source,
+            }
+            for index, _ in enumerate(relationships)
+        ]
+
+    result = MemoryIntegrityEngine(
+        relationship_verifier=verifier
+    ).process(memory, speaker="user", evidence=evidence)
+
+    assert result.has_blocking_issues
+    endpoint_issues = [
+        issue for issue in result.issues
+        if issue["code"] == "relationship_endpoint_not_in_source"
+    ]
+    assert len(endpoint_issues) == 2
+    assert {issue["path"] for issue in endpoint_issues} == {
+        "relationships[0].object",
+        "relationships[1].subject",
+    }
