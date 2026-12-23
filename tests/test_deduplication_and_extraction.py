@@ -75,7 +75,8 @@ def extracted(content: str, *, category: str = "Personal"):
     }
 
 
-def test_extraction_parses_json_array(monkeypatch):
+def test_extraction_parses_json_array(monkeypatch, caplog):
+    caplog.set_level("INFO")
     payload = [extracted("The user likes Python.")]
     system_prompts = []
 
@@ -93,6 +94,41 @@ def test_extraction_parses_json_array(monkeypatch):
     assert result[0]["content"] == "The user likes Python."
     assert "the type from meaning and context" in system_prompts[0].casefold()
     assert "The input was supplied by the user" in system_prompts[0]
+    assert "RAW NVIDIA NIM EXTRACTION RESPONSE" in caplog.text
+    assert "RAW NVIDIA NIM EXTRACTED MEMORIES" in caplog.text
+    assert '"The user likes Python."' in caplog.text
+
+
+def test_extraction_unwraps_json_object_memories_envelope(monkeypatch):
+    payload = {"memories": [extracted("The user prefers dark mode.")]}
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps(payload))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I prefer dark mode.")
+
+    assert len(result) == 1
+    assert result[0]["content"] == "The user prefers dark mode."
+
+
+def test_extraction_accepts_single_memory_object_from_json_mode(monkeypatch):
+    payload = extracted("The user prefers dark mode.")
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps(payload))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I prefer dark mode.")
+
+    assert len(result) == 1
+    assert result[0]["content"] == "The user prefers dark mode."
 
 
 def test_extraction_uses_agent_speaker_context_without_type_argument(monkeypatch):
@@ -146,6 +182,145 @@ def test_extraction_rejects_invalid_json(monkeypatch):
 
     with pytest.raises(json.JSONDecodeError):
         extract_memories("I like Python.")
+
+
+def test_extraction_keeps_first_person_usage_and_purpose_in_one_memory(monkeypatch):
+    personal = {
+        **extracted(
+            "The user uses Python for backend development.",
+            category="Tool Usage",
+        ),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Python", "type": "Technology"},
+            {"name": "backend development", "type": "Concept"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "Python"},
+            {
+                "subject": "User",
+                "predicate": "USES_FOR",
+                "object": "backend development",
+            },
+        ],
+        "metadata": {},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I use Python for backend development.")
+
+    assert len(result) == 1
+    saved = result[0]
+    assert saved["memory_type"] == "personal"
+    assert saved["content"] == "The user uses Python for backend development."
+    assert saved["relationships"] == [
+        {"subject": "User", "predicate": "USES", "object": "Python"},
+        {
+            "subject": "User",
+            "predicate": "USES_FOR",
+            "object": "backend development",
+        },
+    ]
+    assert saved.get("semantic_details") is None
+
+
+def test_extraction_preserves_usage_role_without_generalizing_the_resource(monkeypatch):
+    personal = {
+        **extracted(
+            "The user uses MongoDB as their primary database.",
+            category="Tool Usage",
+        ),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "MongoDB", "type": "Database"},
+            {"name": "primary database", "type": "Concept"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "MongoDB"},
+            {
+                "subject": "User",
+                "predicate": "USES_AS",
+                "object": "primary database",
+            },
+        ],
+        "metadata": {},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I use MongoDB as my primary database.")
+
+    assert len(result) == 1
+    assert result[0]["memory_type"] == "personal"
+    assert result[0]["content"] == (
+        "The user uses MongoDB as their primary database."
+    )
+    assert {
+        "subject": "User",
+        "predicate": "USES_AS",
+        "object": "primary database",
+    } in result[0]["relationships"]
+
+
+@pytest.mark.parametrize(
+    ("resource", "purpose"),
+    [
+        ("Docker", "containerization"),
+        ("React", "frontend development"),
+        ("MongoDB", "data storage"),
+    ],
+)
+def test_extraction_usage_qualifier_normalization_is_resource_agnostic(
+    monkeypatch,
+    resource,
+    purpose,
+):
+    personal = {
+        **extracted(
+            f"The user uses {resource} for {purpose}.",
+            category="Tool Usage",
+        ),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": resource, "type": "Technology"},
+            {"name": purpose, "type": "Concept"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": resource},
+            {"subject": "User", "predicate": "USES_FOR", "object": purpose},
+        ],
+        "metadata": {},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories(f"I use {resource} for {purpose}.")
+
+    assert len(result) == 1
+    assert result[0]["content"] == (
+        f"The user uses {resource} for {purpose}."
+    )
+    assert {
+        "subject": "User",
+        "predicate": "USES_FOR",
+        "object": purpose,
+    } in result[0]["relationships"]
 
 
 def test_extraction_rejects_non_array_json(monkeypatch):
@@ -372,9 +547,13 @@ def test_in_message_dedup_preserves_entity_type_and_validity_changes():
 def test_extracted_batch_saves_valid_items_and_returns_invalid_items(monkeypatch):
     from instant_memory.save_mem import _save_extracted_memories
 
-    valid = memory("unused", "The user lives in Portland.").model_dump(
-        mode="python"
-    )
+    valid = memory(
+        "unused",
+        "The user lives in Portland.",
+        category="Residence",
+        predicate="LIVES_IN",
+        object_name="Portland",
+    ).model_dump(mode="python")
     for generated_field in ("memory_id", "user_id", "validity", "source"):
         valid.pop(generated_field, None)
     extracted_batch = [None, {"content": ""}, valid]
@@ -421,15 +600,21 @@ def test_extracted_batch_continues_and_preserves_retry_id_after_save_failure(
 ):
     from instant_memory.save_mem import _save_extracted_memories
 
-    def extracted_memory(memory_id, content):
-        data = memory(memory_id, content).model_dump(mode="python")
+    def extracted_memory(memory_id, content, object_name):
+        data = memory(
+            memory_id,
+            content,
+            category="Preference",
+            predicate="LIKES",
+            object_name=object_name,
+        ).model_dump(mode="python")
         for generated_field in ("memory_id", "user_id", "validity", "source"):
             data.pop(generated_field, None)
         return data
 
     batch = [
-        extracted_memory("unused-1", "The user likes hiking."),
-        extracted_memory("unused-2", "The user likes cycling."),
+        extracted_memory("unused-1", "The user likes hiking.", "hiking"),
+        extracted_memory("unused-2", "The user likes cycling.", "cycling"),
     ]
     attempted = []
 
@@ -1093,3 +1278,295 @@ def test_uncertain_similar_fact_is_sent_to_review():
 
     assert decision.operation == "review"
     assert decision.target_memory_id == "old"
+
+def test_extraction_resolves_there_to_explicit_workplace_context(monkeypatch):
+    personal = {
+        **extracted("The user uses C++ at Google.", category="Technology Usage"),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+            {"name": "Google", "type": "Organization"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+            {"subject": "User", "predicate": "USES_AT", "object": "Google"},
+        ],
+        "metadata": {"depends_on": {}},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I work at Google and I use C++ there.")
+
+    assert len(result) == 1
+    assert {
+        "subject": "User",
+        "predicate": "USES",
+        "object": "C++",
+    } in result[0]["relationships"]
+    assert {
+        "subject": "User",
+        "predicate": "USES_AT",
+        "object": "Google",
+    } in result[0]["relationships"]
+    assert result[0]["metadata"]["depends_on"] == {}
+
+
+def test_there_context_is_not_guessed_when_no_explicit_workplace_anchor(monkeypatch):
+    personal = {
+        **extracted("The user uses C++ there.", category="Technology Usage"),
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+        ],
+        "metadata": {"depends_on": {}},
+    }
+
+    class FakeExtractor:
+        @staticmethod
+        def invoke(_messages):
+            return SimpleNamespace(content=json.dumps([personal]))
+
+    monkeypatch.setattr("instant_memory.save_mem.Extractor", FakeExtractor)
+
+    result = extract_memories("I use C++ there.")
+
+    assert result[0]["relationships"] == personal["relationships"]
+
+def test_graph_candidate_search_includes_dependency_entities_and_direction():
+    class Cursor(list):
+        def limit(self, _count):
+            return self
+
+        def sort(self, *_args):
+            return self
+
+    class Memories:
+        def find(self, *_args, **_kwargs):
+            return Cursor()
+
+    class GraphSession:
+        def __init__(self):
+            self.params = None
+            self.query = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def run(self, query, **params):
+            self.query = query
+            self.params = params
+            return []
+
+    class Neo4j:
+        def __init__(self):
+            self.current_session = GraphSession()
+
+        def session(self):
+            return self.current_session
+
+    from instant_memory.schema import EntitySchema
+
+    incoming = memory(
+        "incoming",
+        "Backend Development depends on Python.",
+        category="Technology Dependency",
+        relationships=False,
+    ).model_copy(update={
+        "entities": [
+            EntitySchema(name="Backend Development", type="Concept"),
+            EntitySchema(name="Python", type="ProgrammingLanguage"),
+        ],
+        "metadata": {"depends_on": {"Backend Development": "Python"}},
+    })
+    graph = Neo4j()
+    engine = object.__new__(DeduplicationEngine)
+    engine.memories = Memories()
+    engine.candidate_limit = 10
+    engine.pinecone = None
+    engine.embedding_function = None
+    engine.neo4j = graph
+
+    engine._find_candidates(incoming)
+
+    assert graph.current_session.params["entity_keys"] == [
+        "backend development",
+        "python",
+    ]
+    assert graph.current_session.params["subject_keys"] == [
+        "backend development",
+    ]
+    assert graph.current_session.params["predicates"] == ["DEPENDS_ON"]
+    assert graph.current_session.query.timeout == 15.0
+
+
+
+def test_pinecone_candidate_query_receives_explicit_timeout():
+    class Cursor(list):
+        def limit(self, _count):
+            return self
+
+        def sort(self, *_args):
+            return self
+
+    class Memories:
+        def find(self, *_args, **_kwargs):
+            return Cursor()
+
+    class Pinecone:
+        def __init__(self):
+            self.query_kwargs = None
+
+        def query(self, **kwargs):
+            self.query_kwargs = kwargs
+            return {"matches": []}
+
+    engine = object.__new__(DeduplicationEngine)
+    pinecone = Pinecone()
+    engine.memories = Memories()
+    engine.candidate_limit = 5
+    engine.pinecone = pinecone
+    engine.embedding_function = lambda _text: [0.1, 0.2]
+    engine.neo4j = None
+    engine.vector_min_score = 0.0
+
+    engine._find_candidates(memory("incoming", "I work at Google."))
+
+    assert pinecone.query_kwargs["timeout"] == 15.0
+
+def test_connected_memories_sharing_context_entity_are_withheld_on_jev_failure(
+    monkeypatch,
+):
+    from instant_memory.save_mem import (
+        _save_extracted_memories,
+        RelationshipVerificationUnavailable,
+    )
+
+    def raw_memory(content, *, predicate, object_name, category):
+        data = memory(
+            "unused",
+            content,
+            category=category,
+            predicate=predicate,
+            object_name=object_name,
+        ).model_dump(mode="python")
+        for generated_field in ("memory_id", "user_id", "validity", "source"):
+            data.pop(generated_field, None)
+        return data
+
+    employment = raw_memory(
+        "The user works at Google.",
+        predicate="WORKS_AT",
+        object_name="Google",
+        category="Employment",
+    )
+    usage = raw_memory(
+        "The user uses C++ at Google.",
+        predicate="USES",
+        object_name="C++",
+        category="Programming Language Usage",
+    )
+    usage["entities"].append({"name": "Google", "type": "Organization"})
+    usage["relationships"].append({
+        "subject": "User",
+        "predicate": "USES_AT",
+        "object": "Google",
+    })
+
+    def validate(candidate, **_kwargs):
+        if candidate["content"] == usage["content"]:
+            raise RelationshipVerificationUnavailable(
+                "JEV timed out while verifying the usage memory."
+            )
+        return SimpleNamespace(has_blocking_issues=False, memory=candidate)
+
+    saved = []
+    monkeypatch.setattr(
+        "instant_memory.save_mem._start_background_sync",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        "instant_memory.save_mem._validate_memory_with_corrections",
+        validate,
+    )
+    monkeypatch.setattr(
+        "instant_memory.save_mem.save_memory_to_engine",
+        lambda document: saved.append(document) or {"status": "processed"},
+    )
+
+    outcomes = _save_extracted_memories(
+        "test-user",
+        "I work at Google and I use C++ there.",
+        [employment, usage],
+        "user",
+        quiet=True,
+    )
+
+    assert saved == []
+    assert [item["status"] for item in outcomes] == ["failed", "failed"]
+    assert "connected memory" in outcomes[0]["error"]
+    assert "JEV timed out" in outcomes[1]["error"]
+
+
+def test_groq_correction_cannot_rewrite_a_jev_supported_relationship(monkeypatch):
+    original = {
+        "memory_type": "personal",
+        "content": "The user uses C++ at Google.",
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+            {"subject": "User", "predicate": "USES_AT", "object": "Google"},
+        ],
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+            {"name": "Google", "type": "Organization"},
+        ],
+        "metadata": {},
+        "source": {},
+    }
+    corrected = {
+        **original,
+        "content": "The user works at Google and likes C++.",
+        "relationships": [
+            {"subject": "User", "predicate": "WORKS_AT", "object": "Google"},
+            {"subject": "User", "predicate": "LIKES", "object": "C++"},
+        ],
+    }
+    blocking_result = SimpleNamespace(
+        issues=[{
+            "severity": "blocking",
+            "code": "relationship_not_supported_by_evidence",
+            "path": "relationships[1]",
+            "message": "JEV marked USES_AT insufficient.",
+        }],
+        memory=original,
+    )
+    monkeypatch.setattr(
+        save_mem_module._integrity_engine,
+        "process",
+        lambda *_args, **_kwargs: blocking_result,
+    )
+    monkeypatch.setattr(
+        save_mem_module,
+        "_correct_extracted_memory",
+        lambda **_kwargs: corrected,
+    )
+
+    with pytest.raises(ValueError, match="changed or removed a relationship that JEV had not rejected"):
+        save_mem_module._validate_memory_with_corrections(
+            original,
+            user_id="correction-regression-user",
+            speaker="user",
+            original_input="I work at Google and I use C++ there.",
+        )

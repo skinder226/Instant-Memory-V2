@@ -1,3 +1,4 @@
+import json
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -371,11 +372,54 @@ def test_stale_delete_event_uses_current_active_mongodb_memory():
     assert pinecone.deletes == []
 
 
+def test_superseded_memory_remains_indexed_as_history():
+    class _Pinecone(_MemoryStore):
+        def __init__(self):
+            super().__init__()
+            self.upserts = []
+            self.deletes = []
+
+        def upsert(self, *, vectors, namespace):
+            self.upserts.append((vectors, namespace))
+
+        def delete(self, *, ids, namespace):
+            self.deletes.append((ids, namespace))
+
+        def fetch(self, *, ids, namespace):
+            return {"vectors": {ids[0]: {}}}
+
+    pinecone = _Pinecone()
+    worker = OutboxWorker(
+        SimpleNamespace(memories=None, outbox=None),
+        pinecone_index=pinecone,
+        embed=lambda _text: [0.1],
+    )
+    worker._sync_pinecone(
+        {
+            "memory_id": "memory-old",
+            "user_id": "user-1",
+            "operation": "upsert",
+        },
+        {
+            "memory_id": "memory-old",
+            "user_id": "user-1",
+            "status": "superseded",
+            "content": "The user previously worked at Google.",
+            "summary": "Former employment at Google.",
+        },
+    )
+
+    assert len(pinecone.upserts) == 1
+    assert pinecone.upserts[0][0][0]["metadata"]["status"] == "superseded"
+    assert pinecone.deletes == []
+
+
 def test_reindex_all_reconciles_active_and_archived_memories_by_user():
     class _MemoryInventory:
         def find(self, query):
             rows = [
                 {"user_id": "user-1", "memory_id": "active-1", "status": "active"},
+                {"user_id": "user-1", "memory_id": "superseded-1", "status": "superseded"},
                 {"user_id": "user-1", "memory_id": "archived-1", "status": "archived"},
                 {"user_id": "user-2", "memory_id": "other-user", "status": "active"},
             ]
@@ -396,12 +440,52 @@ def test_reindex_all_reconciles_active_and_archived_memories_by_user():
 
     queued = DeduplicationEngine.reindex_all(engine, user_id="user-1")
 
-    assert queued == 2
+    assert queued == 3
     assert [
         update[1]["$set"]["operation"]
         for update in outbox.updates
-    ] == ["upsert", "delete"]
+    ] == ["upsert", "upsert", "delete"]
     assert [update[0]["user_id"] for update in outbox.updates] == [
         "user-1",
         "user-1",
+        "user-1",
     ]
+
+def test_graph_params_materialize_relationships_and_dependency_metadata():
+    memory = {
+        "user_id": "user-1",
+        "memory_id": "memory-1",
+        "memory_type": "personal",
+        "content": "The user uses C++ at Google; backend development depends on Python.",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "C++", "type": "ProgrammingLanguage"},
+            {"name": "Google", "type": "Organization"},
+            {"name": "Backend Development", "type": "Concept"},
+            {"name": "Python", "type": "ProgrammingLanguage"},
+            {"name": "Dark Mode", "type": "Concept"},
+            {"name": "Applications", "type": "Concept"},
+        ],
+        "relationships": [
+            {"subject": "User", "predicate": "USES", "object": "C++"},
+            {"subject": "User", "predicate": "USES_AT", "object": "Google"},
+            {"subject": "Dark Mode", "predicate": "PREFERRED_WHEN_USING", "object": "Applications"},
+        ],
+        "metadata": {
+            "depends_on": {"Backend Development": "Python"},
+        },
+    }
+
+    params = OutboxWorker._graph_params(memory)
+    edges = {
+        (edge["subject_key"], edge["predicate"], edge["object_key"])
+        for edge in params["relationships"]
+    }
+
+    assert ("user", "USES", "c++") in edges
+    assert ("user", "USES_AT", "google") in edges
+    assert ("backend development", "DEPENDS_ON", "python") in edges
+    assert ("dark mode", "PREFERRED_WHEN_USING", "applications") in edges
+    assert json.loads(params["metadata_json"])["depends_on"] == {
+        "Backend Development": "Python"
+    }

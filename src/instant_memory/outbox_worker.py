@@ -180,7 +180,8 @@ MERGE (m)-[:DESCRIBES_EVENT {
 Q_LINK_EVENT_ACTION = """
 MATCH (e:Event {user_id: $user_id, event_key: $event_key})
 MERGE (a:EventAction {
-    user_id: $user_id, event_key: $event_key, order: $order
+    user_id: $user_id, event_key: $event_key,
+    memory_id: $memory_id, order: $order
 })
 SET a.action = $action,
     a.actor = $actor,
@@ -214,7 +215,8 @@ MERGE (m)-[:DESCRIBES_PROCEDURE {
 Q_LINK_PROCEDURE_STEP = """
 MATCH (p:Procedure {user_id: $user_id, procedure_key: $procedure_key})
 MERGE (s:ProcedureStep {
-    user_id: $user_id, procedure_key: $procedure_key, order: $order
+    user_id: $user_id, procedure_key: $procedure_key,
+    memory_id: $memory_id, order: $order
 })
 SET s.action = $action,
     s.condition = $condition,
@@ -228,10 +230,12 @@ MERGE (p)-[:HAS_STEP {
 
 Q_LINK_NEXT_PROCEDURE_STEP = """
 MATCH (p:ProcedureStep {
-    user_id: $user_id, procedure_key: $procedure_key, order: $previous_order
+    user_id: $user_id, procedure_key: $procedure_key,
+    memory_id: $memory_id, order: $previous_order
 })
 MATCH (n:ProcedureStep {
-    user_id: $user_id, procedure_key: $procedure_key, order: $order
+    user_id: $user_id, procedure_key: $procedure_key,
+    memory_id: $memory_id, order: $order
 })
 MERGE (p)-[:NEXT_STEP {
     user_id: $user_id, memory_id: $memory_id
@@ -472,7 +476,7 @@ class OutboxWorker:
         memory_id = row["memory_id"]
         namespace = row["user_id"]  # the engine queries this namespace
 
-        if memory is None or memory.get("status") != "active":
+        if memory is None or memory.get("status") not in {"active", "superseded"}:
             self._pinecone_delete(memory_id, namespace)
             return
 
@@ -493,7 +497,7 @@ class OutboxWorker:
         metadata = {
             "memory_id": memory_id,
             "user_id": memory["user_id"],
-            "status": "active",
+            "status": memory.get("status", "active"),
             "memory_type": memory.get("memory_type", ""),
             "category": memory.get("category", ""),
             "confidence": float(memory.get("confidence", 0.0)),
@@ -646,6 +650,35 @@ class OutboxWorker:
                 "predicate": predicate,
             })
 
+        # Materialize validated metadata dependencies as graph edges as well.
+        # MongoDB retains the canonical dependent -> dependency mapping; this
+        # edge is a derived Neo4j representation scoped to this memory.
+        metadata = memory.get("metadata") or {}
+        dependencies = metadata.get("depends_on", {}) if isinstance(metadata, dict) else {}
+        if isinstance(dependencies, dict):
+            existing_edges = {
+                (item["subject_key"], item["predicate"], item["object_key"])
+                for item in relationships
+            }
+            for dependent, dependency in dependencies.items():
+                if not isinstance(dependent, str) or not isinstance(dependency, str):
+                    continue
+                subject = dependent.strip()
+                obj = dependency.strip()
+                if not subject or not obj:
+                    continue
+                add_entity(subject)
+                add_entity(obj)
+                edge = (subject.lower(), "DEPENDS_ON", obj.lower())
+                if edge in existing_edges:
+                    continue
+                relationships.append({
+                    "subject_key": edge[0],
+                    "predicate": edge[1],
+                    "object_key": edge[2],
+                })
+                existing_edges.add(edge)
+
         updated_at = memory.get("updated_at")
         timespan = memory.get("timespan") or {}
         source = memory.get("source") or {}
@@ -655,11 +688,10 @@ class OutboxWorker:
         if isinstance(episodic, dict):
             typed = {
                 "kind": "episodic",
-                "event_key": (
-                    f"{episodic['event_id']}:{memory['memory_id']}"
-                    if episodic.get("event_id")
-                    else str(memory["memory_id"])
-                ),
+                # Stable event identity is shared by all observations of the
+                # same event. Action nodes remain memory-scoped below so
+                # conflicting versions retain their own provenance.
+                "event_key": str(episodic.get("event_id") or memory["memory_id"]),
                 "event_id": episodic.get("event_id"),
                 "location": episodic.get("location"),
                 "outcome": episodic.get("outcome"),
@@ -676,10 +708,10 @@ class OutboxWorker:
                 ],
             }
         elif isinstance(procedural, dict):
+            # The procedure node is shared across observations/versions;
+            # step nodes remain memory-scoped to preserve historical versions.
             procedure_key = str(
-                f"{procedural['procedure_id']}:{memory['memory_id']}"
-                if procedural.get("procedure_id")
-                else memory["memory_id"]
+                procedural.get("procedure_id") or memory["memory_id"]
             )
             typed = {
                 "kind": "procedural",
@@ -881,7 +913,7 @@ class OutboxWorker:
         user_id = row["user_id"]
         memory_id = row["memory_id"]
 
-        deleting = memory is None or memory.get("status") != "active"
+        deleting = memory is None or memory.get("status") not in {"active", "superseded"}
 
         if deleting:
             def work(tx):

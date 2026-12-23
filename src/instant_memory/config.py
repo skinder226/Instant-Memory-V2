@@ -117,6 +117,8 @@ class Settings:
     jev_strict_confidence: float
     candidate_limit: int
     vector_min_score: float
+    pinecone_query_timeout_seconds: float
+    neo4j_query_timeout_seconds: float
 
     pinecone_api_key: str | None
     pinecone_index: str | None
@@ -172,6 +174,8 @@ def load_settings() -> Settings:
         ),
         candidate_limit=_number("DEDUP_CANDIDATE_LIMIT", 8, int),
         vector_min_score=_number("DEDUP_VECTOR_MIN_SCORE", 0.0, float),
+        pinecone_query_timeout_seconds=_number("PINECONE_QUERY_TIMEOUT_SECONDS", 15.0, float),
+        neo4j_query_timeout_seconds=_number("NEO4J_QUERY_TIMEOUT_SECONDS", 15.0, float),
         pinecone_api_key=pinecone_api_key,
         pinecone_index=_get("PINECONE_INDEX"),
         pinecone_host=_get("PINECONE_HOST"),
@@ -331,7 +335,7 @@ def _build_mongo_db(settings: Settings):
 def _build_pinecone_index(settings: Settings):
     from pinecone import Pinecone, ServerlessSpec
 
-    client = Pinecone(api_key=settings.pinecone_api_key)
+    client = Pinecone(api_key=settings.pinecone_api_key, timeout=settings.pinecone_query_timeout_seconds)
 
     if settings.pinecone_host:
         return client.Index(host=settings.pinecone_host)
@@ -487,6 +491,8 @@ def get_engine() -> DeduplicationEngine:
             min_confidence=settings.jev_min_confidence,
             strict_confidence=settings.jev_strict_confidence,
             vector_min_score=settings.vector_min_score,
+            pinecone_query_timeout_seconds=settings.pinecone_query_timeout_seconds,
+            neo4j_query_timeout_seconds=settings.neo4j_query_timeout_seconds,
         )
 
         logger.info(

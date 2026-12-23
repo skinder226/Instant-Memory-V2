@@ -33,6 +33,7 @@ from instant_memory.config import (
     get_neo4j_driver,
     get_pinecone_index,
 )
+from instant_memory.fault_injection import raise_if_configured
 from instant_memory.deduplication_engine import (
     JevError,
     MemorySchema,
@@ -68,24 +69,29 @@ def save_memory(
 
     for attempt in range(max_retries + 1):
         try:
+            # These one-shot hooks are inert unless the local fault simulator
+            # is explicitly enabled. They fail before any dedup/storage write,
+            # leaving the prepared document in the durable recovery spool.
+            raise_if_configured("dedup_engine")
+            raise_if_configured("storage")
             outcome = engine.process(memory)
             break
 
         except RETRYABLE as exc:
             if attempt == max_retries:
-                logger.error(
-                    "save_memory failed after %d attempts "
-                    "(memory_id=%s): %r",
-                    attempt + 1, memory_id, exc,
+                logger.exception(
+                    "Save failed after %d attempts (memory_id=%s).",
+                    attempt + 1, memory_id,
                 )
                 raise
 
             delay = backoff_seconds * (2 ** attempt)
 
             logger.warning(
-                "Transient error (memory_id=%s, attempt %d/%d), "
-                "retrying in %.1fs: %r",
-                memory_id, attempt + 1, max_retries + 1, delay, exc,
+                "RETRY: transient save error (memory_id=%s, attempt %d/%d), "
+                "retrying in %.1fs. Error: %s: %s",
+                memory_id, attempt + 1, max_retries + 1, delay,
+                type(exc).__name__, exc,
             )
 
             time.sleep(delay)

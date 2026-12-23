@@ -509,3 +509,56 @@ def test_procedure_update_preserves_prior_typed_revision_and_provenance():
     ]
     assert history[0]["source"] == previous["source"]
     assert updated["provenance_history"][0]["evidence"] == "Earlier."
+
+
+def test_positive_and_negative_relationships_for_same_fact_require_review():
+    positive = MemorySchema.model_validate({
+        "memory_id": "uses-docker",
+        "user_id": "typed-user",
+        "memory_type": "personal",
+        "content": "The user uses Docker.",
+        "summary": "The user uses Docker.",
+        "category": "Technology Preference",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Docker", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "USES",
+            "object": "Docker",
+        }],
+        "confidence": 0.9,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    })
+    negative = MemorySchema.model_validate({
+        "memory_id": "does-not-use-docker",
+        "user_id": "typed-user",
+        "memory_type": "personal",
+        "content": "The user does not use Docker.",
+        "summary": "The user does not use Docker.",
+        "category": "Technology Preference",
+        "entities": [
+            {"name": "User", "type": "Person"},
+            {"name": "Docker", "type": "Technology"},
+        ],
+        "relationships": [{
+            "subject": "User",
+            "predicate": "DOES_NOT_USE",
+            "object": "Docker",
+        }],
+        "confidence": 0.9,
+        "importance": 0.8,
+        "stability": "changing",
+        "reusability": "high",
+    })
+
+    decision = _decision(negative, positive)
+
+    assert decision.operation == "needs_review"
+    assert any(
+        evidence.conflict_type == "negation"
+        for evidence in decision.evidence
+    )

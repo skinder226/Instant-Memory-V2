@@ -83,12 +83,11 @@ def compare_type_details(
     if incoming_type == "semantic":
         left = details_for(incoming, "semantic")
         right = details_for(existing, "semantic")
-        return (
-            "semantic_update"
-            if left.get("assertion_status", "explicit")
-            != right.get("assertion_status", "explicit")
-            else "generic"
-        )
+        left_status = _normalize(left.get("assertion_status", "explicit"))
+        right_status = _normalize(right.get("assertion_status", "explicit"))
+        if left_status != right_status:
+            return "semantic_update"
+        return "generic"
     if incoming_type == "episodic":
         left = details_for(incoming, "episodic")
         right = details_for(existing, "episodic")
