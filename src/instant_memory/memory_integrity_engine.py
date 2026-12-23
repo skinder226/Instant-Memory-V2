@@ -693,6 +693,25 @@ class MemoryIntegrityEngine:
                         ))
                 matching_entity = self._find_entity(entities, name)
                 if matching_entity:
+                    # Entity membership alone is not evidence that the source
+                    # mentioned this endpoint. The extractor can hallucinate an
+                    # entity and then make its relationships structurally valid.
+                    # Enforce source grounding independently of JEV so a
+                    # supported verdict cannot legitimize an invented endpoint.
+                    if not self._mentioned(name, evidence):
+                        issue_path = f"relationships[{index}].{endpoint}"
+                        if not any(
+                            issue.get("code") == "relationship_endpoint_not_in_source"
+                            and issue.get("path") == issue_path
+                            for issue in issues
+                        ):
+                            issues.append(self._issue(
+                                "relationship_endpoint_not_in_source",
+                                f"Relationship {endpoint} {name!r} exists in entities but is not mentioned in the original source evidence.",
+                                issue_path,
+                                "blocking",
+                            ))
+                        continue
                     canonical_name = matching_entity.get("name")
                     if isinstance(canonical_name, str) and canonical_name != name:
                         before = name
