@@ -1439,7 +1439,32 @@ def run_terminal(user_id: str | None = None) -> None:
             break
 
         try:
-            save_memory(user_id=user_id, user_input=user_input)
+            outcomes = save_memory(user_id=user_id, user_input=user_input)
+            if not outcomes:
+                print("[yellow]Input processed: no useful memories were saved.[/yellow]")
+                continue
+            for outcome in outcomes:
+                status = str(outcome.get("status", "unknown"))
+                result = outcome.get("result") or {}
+                action = result.get("action")
+                memory_id = (
+                    result.get("memory_id")
+                    or result.get("target_memory_id")
+                    or (outcome.get("memory") or {}).get("memory_id")
+                )
+                if status in {"failed", "unverified", "rejected"}:
+                    print(
+                        "[bold red]Input processing finished without a confirmed save: "
+                        f"status={status}; error={outcome.get('error', outcome.get('rejection_reason', 'see log'))}"
+                        "[/bold red]"
+                    )
+                else:
+                    print(
+                        "[bold green]Input processing finished: "
+                        f"status={status}; action={action or 'completed'}; "
+                        f"memory_id={memory_id or 'not returned'}"
+                        "[/bold green]"
+                    )
         except Exception as exc:
             logger.exception("Terminal input processing failed.")
             print("[bold red]Input processing failed. Full error details:[/bold red]")
